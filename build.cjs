@@ -1,0 +1,11 @@
+const fs = require('node:fs');
+const path = require('node:path');
+const dist = path.join(__dirname, 'dist');
+let html = fs.readFileSync(path.join(dist, 'index.html'), 'utf8');
+html = html.replace('<link rel="stylesheet" href="style.css">', () => `<style>${fs.readFileSync(path.join(dist, 'style.css'), 'utf8')}</style>`);
+html = html.replace(/  <script src="(?:presets|model|diff|review|app)\.js" defer><\/script>\n/g, '');
+const scripts = ['presets.js', 'model.js', 'diff.js', 'review.js', 'app.js'].map(name => `<script>${fs.readFileSync(path.join(dist, name), 'utf8').replace(/<\/script/gi, '<\\/script')}</script>`).join('\n');
+html = html.replace('</body>', () => `${scripts}\n</body>`);
+if (/src="(?:presets|model|diff|review|app)\.js"|href="style\.css"/.test(html)) throw new Error('Standalone output still references source files.');
+fs.writeFileSync(path.join(dist, 'WordShift.html'), html);
+console.log('Built dist/WordShift.html — opens directly without a server.');

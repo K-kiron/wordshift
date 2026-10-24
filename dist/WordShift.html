@@ -1,0 +1,765 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="A hands-on writing prototype. Shape a shared word budget, choose content tradeoffs, and bring omitted ideas back.">
+  <title>WordShift — Make room for what matters</title>
+  <style>:root{--ink:#183d35;--muted:#526b64;--paper:#fffefa;--ground:#edf2eb;--line:#dbe3da;--accent:#215c49;--bg:#d9e7ff;--methods:#cce8d7;--results:#f5dfb8;--conclusion:#e4ddf1;--danger:#a6372c;--font:'Segoe UI',Tahoma,sans-serif}
+*{box-sizing:border-box}body{margin:0;background:var(--ground);color:var(--ink);font-family:var(--font);font-size:14px;line-height:1.5}button,input,textarea,select{font:inherit;color:inherit}button,a,input,textarea,select{-webkit-tap-highlight-color:transparent}button{cursor:pointer;border:0;background:none;font-weight:600;transition:background .16s,transform .16s}button:disabled{cursor:not-allowed;opacity:.4}button:not(:disabled):active{transform:translateY(1px)}button:focus-visible,a:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-visible,[role=slider]:focus-visible{outline:3px solid #267eac;outline-offset:4px}button:hover:not(:disabled){background:#e1e9de}a{color:inherit}h1,h2,h3,p{margin:0}h2{font-size:18px;letter-spacing:-.4px}h3{font-size:14px}input[type=range]{cursor:ew-resize;accent-color:var(--accent);width:100%;height:22px;margin:0}input[type=range]:disabled{cursor:not-allowed;opacity:.45}input[type=checkbox]{accent-color:var(--accent);width:16px;height:16px;flex-shrink:0}input[type=number]{font-variant-numeric:tabular-nums}button.primary{background:var(--accent);color:white;border-radius:7px;padding:11px 17px}button.primary:hover:not(:disabled){background:#143f32}.quiet{padding:9px 12px;border-radius:6px;font-size:13px}.outline{border:1px solid #bed0c4;border-radius:7px;padding:8px 14px;font-size:13px}.topbar{height:76px;padding:0 4%;display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid #dce4d9;background:#f6f8f2;gap:16px}.brand{display:flex;align-items:center;gap:10px;text-decoration:none;font-size:23px;font-weight:700;letter-spacing:-1px}.brand-mark{display:flex;gap:3px;align-items:center;width:26px;height:26px;transform:rotate(-12deg)}.brand-mark i{width:5px;background:var(--ink);border-radius:1px;height:22px}.brand-mark i:nth-child(2){height:14px}.brand-mark i:nth-child(3){height:25px}.brand-mark i:nth-child(4){height:18px}.prototype{font-size:12px;font-weight:500;letter-spacing:0;border-left:1px solid #bdc9bc;padding-left:13px;margin-left:8px;color:var(--muted)}.top-actions{display:flex;align-items:center;gap:5px}.local-note{display:flex;align-items:center;gap:6px;font-size:12px;color:var(--muted);margin-right:20px}.local-note i{width:6px;height:6px;background:#64876a;border-radius:50%}main{max-width:1440px;margin:auto;padding:35px 4% 20px}.intro{display:flex;align-items:center;justify-content:space-between;gap:20px;margin-bottom:28px}h1{font-family:Georgia,'Times New Roman',serif;font-size:clamp(30px,3.2vw,43px);font-weight:500;line-height:1.15;letter-spacing:-1.4px}.intro p{margin-top:9px;color:var(--muted);font-size:14px}.help-button{white-space:nowrap}.help-button span{border:1px solid #adbdad;border-radius:50%;display:inline-grid;place-items:center;margin-left:6px;width:18px;height:18px;font-size:11px}.budget-panel{background:var(--paper);border:1px solid var(--line);border-radius:14px;padding:23px 26px 17px}.budget-head{display:flex;align-items:center;justify-content:space-between;gap:16px}.budget-head p{font-size:12px;color:var(--muted);margin-top:2px}.mode-control{display:flex;background:#edf1e9;padding:4px;border-radius:8px;gap:3px}.mode-control button{padding:7px 12px;border-radius:5px;font-size:12px;font-weight:500;white-space:nowrap}.mode-control button[aria-pressed=true]{background:var(--ink);color:#fff}.total-row{display:grid;grid-template-columns:150px 1fr 160px;align-items:center;gap:30px;padding:19px 0 25px}.total-value label{font-size:12px;color:var(--muted)}.total-value>div{display:flex;align-items:baseline;gap:7px}.total-value input{width:93px;font-size:36px;line-height:1.2;letter-spacing:-1.7px;border:0;border-bottom:1px dashed #b9c8b7;outline-offset:1px;background:transparent;font-weight:600;padding:0;-moz-appearance:textfield}.total-value input::-webkit-inner-spin-button{display:none}.total-value span{font-size:12px;color:var(--muted)}.range-labels{display:flex;justify-content:space-between;font-size:10px;color:var(--muted);margin-top:3px}.usage{display:flex;flex-direction:column;align-items:flex-end;gap:2px}.usage>span:first-child{font-size:21px;font-weight:600;letter-spacing:-.6px;font-variant-numeric:tabular-nums}.usage>span:last-child{font-size:11px;color:var(--muted)}.usage.over{color:var(--danger)}.usage.over>span:last-child{color:var(--danger)}.allocation-bar{position:relative;display:flex;width:100%;height:49px;border-radius:7px;isolation:isolate}.allocation-segment{min-width:0;overflow:hidden;display:flex;align-items:center;justify-content:center;gap:7px;font-size:12px;border-right:3px solid var(--paper);white-space:nowrap}.allocation-segment:first-child{border-radius:7px 0 0 7px}.allocation-segment:nth-child(4){border-radius:0 7px 7px 0;border-right:0}.allocation-segment strong{font-variant-numeric:tabular-nums;font-size:14px}.boundary{position:absolute;top:10px;bottom:10px;width:20px;margin-left:-11px;background:white;border:1px solid #a6b7a9;border-radius:5px;cursor:ew-resize;display:grid;place-items:center;font-size:12px;box-shadow:0 2px 5px #193b3020;touch-action:none;z-index:2;user-select:none}.boundary[aria-disabled=true]{opacity:.45;cursor:not-allowed}.section-controls{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:25px;margin-top:21px}.control-head{display:flex;align-items:center;gap:7px;margin-bottom:6px}.dot{width:8px;height:8px;border-radius:2px;flex-shrink:0}.section-name{font-size:12px;font-weight:600}.lock-button{font-size:11px;margin-left:auto;padding:2px 5px;border-radius:3px;font-weight:500}.lock-button[aria-pressed=true]{background:#e0e7db}.section-range-row{display:flex;align-items:center;gap:8px}.section-range-row input[type=number]{width:49px;min-width:49px;background:#f3f5ef;border:1px solid #d4ddcf;border-radius:4px;padding:3px 2px 3px 5px;font-size:12px}.control-meta{font-size:10px;color:var(--muted);margin-top:4px}.budget-foot{display:flex;justify-content:space-between;gap:15px;margin-top:18px;padding-top:13px;border-top:1px solid #e5e9e0;font-size:11px;color:var(--muted)}.check-label{display:flex;align-items:center;gap:5px}.check-label input{width:13px;height:13px;margin:0}.workspace{display:grid;grid-template-columns:minmax(0,1fr) 350px;align-items:start;gap:23px;margin-top:24px}.document-panel{background:var(--paper);border:1px solid var(--line);border-radius:13px;padding:27px 30px 0;overflow:hidden}.document-toolbar{display:flex;align-items:center;justify-content:space-between;gap:15px}.document-kind{font-size:11px;color:var(--muted)}.document-toolbar h2{font-family:Georgia,'Times New Roman',serif;font-size:27px;font-weight:500;line-height:1.2;letter-spacing:-.7px;margin-top:5px}.state-badge{font-size:10px;white-space:nowrap;border-radius:4px;background:#edf1e9;padding:5px 8px;color:var(--muted)}.state-badge.pending{color:#775a13;background:#fcf1ce}.document-caption{display:flex;gap:12px;justify-content:space-between;color:#6a7a6d;font-size:10px;padding:13px 0 23px}.doc-section{padding:18px 0 15px;border-top:1px solid #e5e8df;transition:background .16s}.doc-section.drop-active{background:#e9f3df;outline:2px dashed var(--accent);outline-offset:5px}.doc-section-head{display:flex;justify-content:space-between;gap:10px;align-items:center;margin-bottom:11px}.section-title{display:flex;gap:9px;align-items:center}.section-title h3{font-size:12px;font-weight:650}.section-stats{font-size:10px;color:var(--muted);font-variant-numeric:tabular-nums}.section-stats.over{color:#9a4c28}.block{position:relative;margin:0 0 10px;padding-left:0}.block p{font-family:Georgia,'Times New Roman',serif;font-size:16px;line-height:1.65;color:#263e34}.block.added p{background:#e2f0de;box-shadow:-5px 0 #b7d6a8}.block.shortened p{background:#fff3d6;box-shadow:-5px 0 #efd79e}.block-tools{display:flex;align-items:center;gap:3px;flex-wrap:wrap;margin-top:5px;opacity:.46;transition:opacity .15s}.block:hover .block-tools,.block:focus-within .block-tools{opacity:1}.block-tools button{font-size:10px;font-weight:500;border-radius:4px;padding:2px 6px}.block-tools .block-words{font-size:9px;color:var(--muted);margin-right:auto}.block-tools button.protected{color:#215c49;background:#e0eddb}.block.protected p{border-left:2px solid #8da580;padding-left:9px}.empty-section{font-size:12px;color:var(--muted);padding:12px 0;font-style:italic}.document-footer{display:flex;justify-content:space-between;font-size:10px;color:var(--muted);border-top:1px solid #e5e8df;margin-top:8px;padding:17px 0}.trade-panel{background:#f7f9f3;border:1px solid #d7e1d2;border-radius:13px;overflow:hidden}.trade-heading{padding:24px 22px 20px;display:flex;gap:12px;align-items:center}.workspace-icon{display:grid;place-items:center;width:35px;height:35px;background:#e4ecdf;border-radius:9px;font-size:25px}.trade-heading h2{font-size:17px}.trade-heading p{font-size:11px;color:var(--muted);margin-top:2px}.desk-section{padding:18px 22px;border-top:1px solid #dce5d6}.desk-title{display:flex;justify-content:space-between;gap:9px;align-items:center;margin-bottom:12px}.desk-title h3{font-size:13px}.desk-title>span{font-size:10px;color:var(--muted)}.idea-card{background:var(--paper);border:1px solid #d9e2d2;border-radius:8px;padding:13px;margin-top:9px;cursor:grab}.idea-card:active{cursor:grabbing}.idea-top{display:flex;gap:8px;align-items:flex-start;justify-content:space-between}.idea-card h4{margin:0;font-size:12px;font-weight:600;line-height:1.4}.word-cost{font-size:10px;white-space:nowrap;color:var(--accent);background:#edf4e8;border-radius:4px;padding:2px 5px}.idea-card p{font-size:11px;line-height:1.6;margin-top:7px;color:var(--muted)}.idea-card button{width:100%;background:#e7efdf;border-radius:5px;padding:7px;margin-top:10px;font-size:11px;font-weight:600}.idea-card .idea-origin{font-size:9px;display:block;margin-top:9px;color:#6c7e66}.add-custom{font-size:11px;font-weight:500;margin-top:12px;padding:5px 0}.exchange{padding:20px 22px;background:#edf3e5;border-top:1px solid #d5e0cd}.change-line{font-size:11px;padding:4px 0;color:#36553e}.change-line strong{font-weight:600}.cut-option{display:flex;align-items:flex-start;gap:7px;cursor:pointer;padding:11px 0;border-bottom:1px solid #d9e3d0}.cut-option input{margin:2px 0 0}.cut-option>span{flex:1}.cut-option strong{display:block;font-size:11px;font-weight:600}.cut-option small{display:block;font-size:10px;color:var(--muted);line-height:1.5;margin-top:3px}.cut-option em{font-size:10px;font-style:normal;white-space:nowrap;color:#776032}.exchange-balance{font-size:11px;color:var(--accent);padding:13px 0}.exchange-balance.over{color:var(--danger)}.exchange-actions{display:flex;align-items:center;gap:7px}.exchange-actions .primary{flex:1;font-size:12px}.section-description{font-size:11px;color:var(--muted);line-height:1.6;margin-top:-4px;margin-bottom:13px}.empty-shelf{font-size:11px;color:#6e7f68;padding:17px;border:1px dashed #ccd8c3;border-radius:7px;text-align:center}.lab-note{padding:18px 22px;display:flex;gap:11px;color:#68805f;border-top:1px solid #dce5d6;font-size:10px}.lab-note>span{font-size:22px}.page-footer{display:flex;justify-content:space-between;gap:15px;font-size:10px;color:#6c8065;padding-top:23px}.footer-dot{padding:0 6px;color:#a3b69a}.toast{position:fixed;bottom:24px;left:50%;transform:translate(-50%,16px);opacity:0;pointer-events:none;padding:12px 22px;background:var(--ink);color:white;border-radius:8px;font-size:12px;transition:opacity .2s,transform .2s;z-index:10;max-width:90%;box-shadow:0 4px 20px #163f3325}.toast.show{opacity:1;transform:translate(-50%,0)}dialog{border:1px solid #c3d1ba;border-radius:14px;background:var(--paper);padding:28px;color:var(--ink);width:min(530px,92vw);max-height:88vh;box-shadow:0 20px 80px #14362d35}dialog::backdrop{background:#16362d70}.dialog-head{display:flex;justify-content:space-between;gap:15px;align-items:center;margin-bottom:20px}.dialog-head h2{font-family:Georgia,serif;font-size:26px;font-weight:500}.icon-button{font-size:25px;font-weight:400;padding:0 7px;border-radius:4px}dialog label{display:block;font-size:12px;margin:14px 0 6px}dialog input,dialog textarea,dialog select{width:100%;padding:10px 12px;border:1px solid #cbd7c3;border-radius:6px;background:#f7f9f3;font-size:13px}dialog textarea{resize:vertical;line-height:1.65}.dialog-foot{display:flex;justify-content:space-between;align-items:center;margin-top:15px}.dialog-foot span,.dialog-note{font-size:11px;color:var(--muted)}.dialog-note{margin-top:13px}#help-dialog li{font-size:13px;margin-bottom:16px;padding-left:5px}#help-dialog ol{padding-left:20px}#help-dialog>p{font-size:12px;color:var(--muted);margin-top:16px;line-height:1.7}[hidden]{display:none!important}
+@media(min-width:1500px){main{padding-left:55px;padding-right:55px}.topbar{padding-left:max(55px,calc((100vw - 1330px)/2));padding-right:max(55px,calc((100vw - 1330px)/2))}}
+@media(max-width:1050px){.workspace{grid-template-columns:minmax(0,1fr) 310px;gap:16px}.document-panel{padding-left:22px;padding-right:22px}.trade-heading,.desk-section,.exchange,.lab-note{padding-left:18px;padding-right:18px}.section-controls{gap:16px}.local-note{display:none}.budget-panel{padding:20px}.section-name{font-size:11px}.lock-button{font-size:10px}.control-head{gap:5px}.section-stats{max-width:150px;text-align:right}.total-row{grid-template-columns:120px 1fr 140px;gap:20px}}
+@media(max-width:800px){.workspace{grid-template-columns:1fr}.trade-panel{order:-1;display:grid;grid-template-columns:1fr 1fr}.trade-heading,.exchange,.lab-note{grid-column:1/-1}.trade-heading{padding-bottom:15px}.shelf{border-left:1px solid #dce5d6}.desk-section{padding-top:15px}.trade-heading p{font-size:12px}.budget-foot{flex-direction:column;gap:10px}.section-controls{grid-template-columns:repeat(2,minmax(0,1fr));gap:18px 28px}.section-name{font-size:12px}.intro{gap:10px}.prototype{display:none}.allocation-segment{font-size:10px;gap:3px}.allocation-segment strong{font-size:12px}.topbar{height:65px}.top-actions{gap:0}.top-actions button{font-size:11px;padding:7px 9px}main{padding-top:27px}.document-panel{padding:24px 25px 0}.total-row{grid-template-columns:100px 1fr 115px;gap:15px}.usage>span:first-child{font-size:18px}.usage>span:last-child{font-size:10px}}
+@media(max-width:480px){main{padding:22px 15px 16px}.topbar{padding:0 15px}.brand{font-size:21px}.brand-mark{display:none}.top-actions button{padding:7px}.top-actions .outline{margin-left:4px}.intro{align-items:flex-start;margin-bottom:22px}h1{font-size:31px;max-width:280px;letter-spacing:-1px}.intro p{font-size:12px;max-width:255px}.help-button{font-size:0;padding:4px}.help-button span{font-size:11px;width:21px;height:21px}.budget-panel{padding:17px 15px;border-radius:10px}.budget-head{align-items:flex-start;flex-direction:column;gap:14px}.budget-head h2{font-size:17px}.budget-head p{font-size:11px}.mode-control{width:100%}.mode-control button{flex:1}.total-row{grid-template-columns:110px 1fr;gap:16px;padding:17px 0}.total-slider{grid-column:1/-1;grid-row:2}.usage{grid-column:2;grid-row:1}.total-value input{font-size:33px;width:90px}.allocation-bar{height:43px;margin-top:4px}.allocation-segment{flex-direction:column;gap:0;font-size:9px;line-height:1.4}.allocation-segment strong{font-size:11px}.boundary{top:7px;bottom:7px;width:18px;margin-left:-10px}.section-controls{gap:16px 18px;margin-top:19px}.budget-foot{font-size:10px}.trade-panel{display:block;border-radius:10px}.shelf{border-left:0}.trade-heading{padding-top:20px}.document-panel{padding:21px 19px 0}.document-toolbar h2{font-size:25px;max-width:220px}.document-toolbar{align-items:flex-start}.state-badge{font-size:9px;padding:4px 6px;margin-top:5px}.document-caption{flex-direction:column;gap:2px;padding-bottom:18px}.block p{font-size:15px}.block-tools{opacity:.8}.page-footer{font-size:9px;flex-direction:column;gap:5px}.document-footer{gap:10px;font-size:9px}.doc-section{padding-top:16px}.section-stats{font-size:9px}.section-title h3{font-size:11px}}
+@media(prefers-reduced-motion:no-preference){.intro,.budget-panel,.workspace{animation:arrive .45s both}.budget-panel{animation-delay:.06s}.workspace{animation-delay:.12s}@keyframes arrive{from{opacity:0;transform:translateY(9px)}to{opacity:1;transform:none}}} @media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+.resize-preview{margin-top:20px;padding:15px 17px;background:#f2f6ed;border-radius:8px}.resize-preview-head{display:flex;align-items:center;gap:12px;font-size:12px}.resize-preview-head>strong{font-size:13px}.resize-preview-head>span{color:var(--muted);font-variant-numeric:tabular-nums}.resize-legend{margin-left:auto;font-size:10px}.resize-tabs{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px;margin:12px 0}.resize-tabs button{border-radius:5px;padding:7px 10px;text-align:left;font-size:11px;font-weight:600}.resize-tabs button[aria-selected=true]{background:var(--ink);color:white}.resize-tabs button>span{display:block;font-size:10px;font-weight:400;margin-top:2px}.resize-tabs em{font-style:normal}.resize-text{max-height:150px;overflow-y:auto;scrollbar-gutter:stable;font:15px/1.65 Georgia,'Times New Roman',serif;padding:0 10px 0 2px}.resize-text p{margin-bottom:9px}.resize-text p:last-child{margin-bottom:0}.resize-text .grew{background:#e0efd9}.resize-text .shrank{background:#fff0cc}.resize-note{font-size:10px;color:var(--muted);margin-top:11px}.control-meta{min-height:15px}.block-tools{row-gap:5px}@media(max-width:600px){.resize-preview{padding:13px 12px}.resize-preview-head{flex-wrap:wrap;gap:3px 10px}.resize-legend{flex-basis:100%;margin-left:0}.resize-tabs{grid-template-columns:repeat(2,minmax(0,1fr));gap:4px}.resize-text{max-height:165px;font-size:14px}.resize-tabs button{padding:6px 8px}}
+.resize-preview-head{flex-wrap:wrap;gap:7px 12px}.resize-preview-head .diff-stats{font-size:11px;color:var(--ink)}.resize-text{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px;max-height:none;overflow:visible;padding:0;scrollbar-gutter:auto}.comparison-column{min-width:0}.comparison-column h4{font:600 12px/1.4 var(--font);display:flex;align-items:baseline;gap:5px;margin:0 0 8px}.comparison-column h4 span{margin-left:auto;font-weight:400;font-size:10px;color:var(--muted)}.comparison-column h4 small{font-size:10px;font-weight:400;color:var(--muted)}.comparison-copy{max-height:220px;overflow-y:auto;scrollbar-gutter:stable;padding:2px 9px 2px 1px}.comparison-copy:focus-visible{outline:2px solid #267eac;outline-offset:3px}.comparison-copy p,.block p{white-space:pre-wrap;overflow-wrap:anywhere}.comparison-empty{font:12px/1.6 var(--font);color:var(--muted);font-style:italic}.diff-added{background:#dcefd5;color:#24582c;text-decoration:none;box-decoration-break:clone;-webkit-box-decoration-break:clone}.diff-removed{background:#f6e3df;color:#8e3932;text-decoration:line-through;text-decoration-thickness:1.5px;box-decoration-break:clone;-webkit-box-decoration-break:clone}.resize-legend ins,.resize-legend del{padding:2px 4px;border-radius:2px}.block.added p,.block.shortened p{background:transparent;box-shadow:none}.removed-block .block-tools{opacity:.8}.document-toolbar{flex-wrap:wrap}.document-status{display:flex;flex-direction:column;align-items:flex-end;gap:8px;flex-shrink:0}.diff-toggle{display:flex;align-items:center;gap:5px;font-size:10px;color:var(--muted);white-space:nowrap;cursor:pointer}.diff-toggle input{width:13px;height:13px;margin:0}@media(max-width:600px){.resize-text{grid-template-columns:1fr;gap:16px}.comparison-before{max-height:115px}.comparison-after{max-height:185px}.comparison-column h4{margin-bottom:6px}.document-status{width:100%;flex-direction:row;justify-content:space-between;align-items:center}.document-status .state-badge{margin-top:0}.document-toolbar{gap:12px}}
+.diff-removed+.diff-added,.diff-added+.diff-removed{margin-left:.16em}
+.usage #accepted-count{font-size:10px;margin-top:3px;color:var(--muted)}.usage #accepted-count.accepted-over{color:var(--danger)}
+.inline-review{display:inline;padding:0;margin:0;border:0;border-radius:2px;background:transparent;font:inherit;line-height:inherit;letter-spacing:inherit;text-align:inherit;color:inherit;white-space:pre-wrap;overflow-wrap:anywhere;vertical-align:baseline;cursor:pointer}.inline-review:hover{background:transparent;outline:1px dashed currentColor;outline-offset:2px}.inline-review:active{transform:none}.inline-review:focus-visible{outline:2px solid #267eac;outline-offset:3px}.inline-review+.inline-review{margin-left:.16em}
+.review-intro{font-size:11px;line-height:1.6;margin-bottom:12px;color:var(--muted)}.change-review{max-height:365px;overflow-y:auto;scrollbar-gutter:stable;padding:2px 5px 2px 1px}.change-review:focus-visible{outline:2px solid #267eac;outline-offset:3px}.review-card{padding:12px;background:var(--paper);border:1px solid #d3dfca;border-radius:7px;margin-bottom:9px;overflow-wrap:anywhere}.review-card.selected{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent)}.review-card-head{display:flex;align-items:baseline;justify-content:space-between;gap:8px;font-size:11px}.review-card-head strong{font-weight:650}.review-card-head strong span{font-weight:400;padding-left:3px}.review-card-head>span{color:var(--muted);font-size:10px}.review-block-label{font-size:10px;color:var(--muted);margin:3px 0 7px}.review-fragment-text{font:14px/1.55 Georgia,'Times New Roman',serif;white-space:pre-wrap;max-height:110px;overflow-y:auto}.review-actions{display:flex;gap:8px;margin-top:10px}.review-actions button{flex:1;border:1px solid #c9d8bf;border-radius:5px;padding:6px;font-size:11px}.review-actions button:first-child{background:#e5efdc;color:#215c49}.more-cuts{margin-top:13px;font-size:11px}.more-cuts summary{cursor:pointer;padding:6px 0;color:var(--muted)}.exchange-actions{flex-direction:column;align-items:stretch}.exchange-actions button{font-size:11px;padding:8px}.exchange-actions .primary{font-size:11px}
+</style>
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="#main" aria-label="WordShift home"><span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i><i></i></span>WordShift<span class="prototype">Interaction lab</span></a>
+    <div class="top-actions"><span class="local-note"><i></i>Local session</span><button id="undo" class="quiet" disabled>↶ Undo</button><button id="reset" class="quiet">Reset demo</button><button id="export" class="outline">Export text <span aria-hidden="true">↗</span></button></div>
+  </header>
+  <main id="main">
+    <div class="intro"><div><h1>Make room for what matters.</h1><p>Shape the length. Choose the tradeoffs. Keep the ideas you need.</p></div><button id="help" class="quiet help-button">How to play <span aria-hidden="true">?</span></button></div>
+    <section class="budget-panel" aria-labelledby="budget-heading">
+      <div class="budget-head"><div><h2 id="budget-heading">Your word budget</h2><p>Drag the total, a section slider, or the boundaries below.</p></div><div class="mode-control" role="group" aria-label="Allocation mode"><button data-mode="fixed" aria-pressed="true">Redistribute</button><button data-mode="free" aria-pressed="false">Free growth</button></div></div>
+      <div class="total-row"><div class="total-value"><label for="total-number">Total limit</label><div><input id="total-number" type="number" min="50" max="2000" value="300" aria-label="Total word limit"><span>words</span></div></div><div class="total-slider"><input id="total-range" type="range" min="50" max="2000" value="300" aria-label="Total word limit slider"><div class="range-labels"><span>50 words</span><span>2,000 words</span></div></div><div class="usage"><span id="usage-number">0 / 300</span><span id="usage-status">words in your draft</span><span id="accepted-count"></span></div></div>
+      <div id="allocation-bar" class="allocation-bar" aria-label="Word allocation"></div>
+      <div id="section-controls" class="section-controls"></div>
+      <div id="resize-preview" class="resize-preview" hidden><div class="resize-preview-head"><strong>Before &amp; after</strong><span id="resize-delta" role="status" aria-live="polite"></span><span id="resize-change-count" class="diff-stats"></span><span class="resize-legend"><ins class="diff-added">Added</ins> · <del class="diff-removed">Removed</del></span></div><div id="resize-tabs" class="resize-tabs" role="tablist" aria-label="Section rewrite previews"></div><div id="resize-text" class="resize-text" role="tabpanel" tabindex="0"></div><p id="resize-note" class="resize-note"></p></div>
+      <div class="budget-foot"><span id="mode-hint">Total stays fixed. Unlocked sections share the adjustment.</span><span>Text follows every drag · Complete preset sentences</span></div>
+    </section>
+    <div class="workspace">
+      <section class="document-panel" aria-labelledby="document-title">
+        <div class="document-toolbar"><div><span class="document-kind">Research abstract</span><h2 id="document-title">A better place to study</h2></div><div class="document-status"><label class="diff-toggle"><input id="show-changes" type="checkbox" checked> Show changes</label><span id="draft-badge" class="state-badge">Current draft</span></div></div>
+        <div class="document-caption"><span>Campus Study Map</span><span>Fictional study · sample text</span></div>
+        <div id="document"></div>
+        <div class="document-footer"><span id="document-count"></span><span>English · whitespace-based word count</span></div>
+      </section>
+      <aside class="trade-panel" aria-label="Content tradeoff workspace">
+        <div class="trade-heading"><span class="workspace-icon" aria-hidden="true">⇄</span><div><h2>The exchange desk</h2><p>More detail here. A little less there.</p></div></div>
+        <section class="desk-section" aria-labelledby="library-heading"><div class="desk-title"><h3 id="library-heading">Bring an idea in</h3><span>Drag or click</span></div><div id="library"></div><button id="custom" class="add-custom">+ Write your own idea</button></section>
+        <section id="exchange" class="exchange" aria-labelledby="exchange-heading" hidden><div class="desk-title"><h3 id="exchange-heading">Review each change</h3><span id="net-change"></span></div><div id="change-summary"></div><div id="change-review" class="change-review" role="region" aria-label="Pending change decisions" tabindex="0"></div><details class="more-cuts"><summary>Other ways to make room</summary><div id="cuts"></div></details><div id="exchange-balance" class="exchange-balance"></div><div class="exchange-actions"><button id="apply" class="primary">Accept all remaining</button><button id="cancel" class="quiet">Reject all remaining</button></div></section>
+        <section class="desk-section shelf" aria-labelledby="shelf-heading"><div class="desk-title"><h3 id="shelf-heading">On the shelf</h3><span id="shelf-number">0 ideas</span></div><p class="section-description">Bring an idea back without undoing your other edits.</p><div id="shelf"></div></section>
+        <div class="lab-note"><span aria-hidden="true">✳</span><p>A playground for editing decisions.<br>Prepared rewrites, real word counts.<br>No model calls or uploads.</p></div>
+      </aside>
+    </div>
+    <footer class="page-footer"><span>WordShift <span class="footer-dot">/</span> An experiment in content tradeoffs</span><span>Nothing leaves this browser.</span></footer>
+  </main>
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+  <dialog id="edit-dialog"><form id="edit-form"><div class="dialog-head"><h2 id="edit-title">Edit content</h2><button type="button" id="close-edit" class="icon-button" aria-label="Close editor">×</button></div><label for="idea-label" id="idea-label-label">Idea title</label><input id="idea-label" type="text" maxlength="90"><label for="idea-section">Section</label><select id="idea-section"><option value="background">Background</option><option value="methods">Methods</option><option value="results">Results</option><option value="conclusion">Conclusion</option></select><label for="edit-text">Your text</label><textarea id="edit-text" rows="8" placeholder="Write the idea you want to include…"></textarea><div class="dialog-foot"><span id="edit-count">0 words</span><button type="submit" class="primary">Preview change</button></div><p class="dialog-note">An empty edit removes the text. Review individual fragments or accept all remaining to keep your changes.</p></form></dialog>
+  <dialog id="help-dialog"><div class="dialog-head"><h2>Keep the changes you want.</h2><button id="close-help" class="icon-button" aria-label="Close help">×</button></div><ol><li><strong>Shape the text.</strong> Drag a total, section slider, or boundary to preview longer or shorter text. Redistribute keeps a shared budget; Free growth lets it change.</li><li><strong>Review one fragment.</strong> Select any green addition or struck-through deletion, or use the review cards. Accept an addition to keep it, or Reject to remove it. Accept a deletion to remove the old words, or Reject to put those words back.</li><li><strong>Keep unrelated decisions.</strong> Accepting method detail does not require accepting a background deletion. Both Working and Accepted counts update immediately. Restoring words may put you over the limit; make room elsewhere or increase the budget.</li></ol><p>Reviewed blocks keep their exact wording during later automatic resizing. Use Edit to revise them directly. Reject all remaining discards only pending edits. Undo restores the last decision; accepted edits otherwise remain. Accept all remaining is available when the working text fits the budget.</p><p>The comparison shows accepted text beside the working preview. Struck-through words are excluded from working counts and exports. Presets change in complete sentences. Protected and manually edited blocks keep their exact wording. Select markers with a click or Enter; use arrow keys on sliders and boundaries.</p></dialog>
+<script>(function (root) {
+  'use strict';
+  const presets = {
+    'background-context': {
+      tiny: 'Study spaces have different conditions.',
+      details: [
+        'A building name gives students a destination, but choosing where to work also requires understanding the conditions they are likely to encounter when they arrive.',
+        'An otherwise convenient room may offer too few sockets for a long session, while another space may permit conversation that disrupts sustained individual reading.',
+        'Students unfamiliar with campus may have limited opportunities to compare these conditions before committing travel time and carrying their materials to a particular location.',
+        'Published descriptions can also conceal variation within a building, where a shared entrance leads to rooms with different seating arrangements, rules, and levels of activity.',
+        'Accessibility information requires similar care because a general building label does not describe the entire route, the entrance in use, or individual workspace arrangements.',
+        'The fictional example therefore treats study spaces as collections of practical conditions that students need to interpret alongside their immediate purpose and personal preferences.',
+        'Making those conditions visible could reduce uncertainty during an initial search, although a description alone cannot guarantee that a suitable seat will remain available.',
+        'This context frames the map as an aid to choosing and comparing destinations, with the usefulness of each description depending on its clarity and currency.'
+      ]
+    },
+    'background-gap': {
+      tiny: 'Can preferences guide campus choices?',
+      details: [
+        'The question concerns how students explain a choice when relevant conditions are made explicit, including the tradeoffs they accept between a nearby space and another option.',
+        'A preference driven search can surface alternatives that a student might overlook when relying only on familiar building names or the distance shown on a map.',
+        'However, a visible match between preferences and a description does not establish that the destination will meet those preferences during an actual visit to campus.',
+        'The fictional study focuses on the decision process rather than assuming that an attractive interface necessarily improves the quality of a later study session itself.',
+        'Confidence is considered alongside the reasons given for each selection, since a confident answer may still depend on information that is incomplete, ambiguous, or outdated.',
+        'The research question also leaves room for students to reject a suggested space when the description omits something important to their intended activity or access needs.',
+        'Examining these explanations helps distinguish useful support for a decision from a display that merely repeats the preferences a student has already supplied to it.',
+        'The resulting account is intended to motivate design questions for further evaluation, while keeping claims about learning, wellbeing, and successful campus navigation outside its scope.'
+      ]
+    },
+    'background-example': {
+      tiny: 'A seminar needs suitable conditions.',
+      details: [
+        'The seminar example makes the decision concrete because the student must consider whether speaking aloud is permitted as well as whether other people are likely to interrupt.',
+        'A silent reading area could satisfy a general preference for quiet while still being unsuitable for participation in a discussion that requires using a microphone.',
+        'Reliable connectivity is another condition that a building location cannot establish, particularly when the student expects to keep a video connection open throughout the session.',
+        'Seating and access to power may become relevant when the seminar follows other classes and the student cannot easily return home to charge a device first.',
+        'The student might therefore accept a longer walk in exchange for a description that clearly explains conversation rules, available equipment, and the expected character of the space.',
+        'If the description is old, the same choice becomes less secure because room use, maintenance, or changing demand may affect conditions before the student arrives there.',
+        'This scenario illustrates why preferences need to be interpreted together, rather than treating quietness, distance, and connectivity as interchangeable indicators of a universally suitable destination.',
+        'It also provides a common reference for discussing missing information without assuming that every student shares the same priorities or experiences the campus in the same way.'
+      ]
+    },
+    'methods-design': {
+      tiny: 'Students considered three fictional scenarios.',
+      details: [
+        'The study is presented as a constructed research example for this editing prototype, so its participants, activities, and observations do not represent an independently conducted evaluation.',
+        'The fictional map associated each candidate space with descriptions of practical conditions, allowing students to examine the information supporting a possible match to their chosen preferences.',
+        'Individual reading provided a scenario in which interruptions and seating could matter, while the group project introduced the need to coordinate discussion with other people.',
+        'The online seminar scenario combined the need for connectivity with questions about whether speaking would be acceptable in the selected space during the imagined session.',
+        'Together, the scenarios created opportunities to discuss competing needs without treating any single combination of map preferences as the correct answer for every participant involved.',
+        'Space descriptions were treated as decision aids rather than reservations, and the fictional tasks did not imply that a listed seat or room was currently available.',
+        'Each scenario supplied an intended activity, while leaving participants to describe which environmental conditions they would prioritize when explaining the choice they ultimately made there.',
+        'The design emphasized the relationship between stated needs and available information, rather than rewarding participants for selecting a destination preferred in advance by the researchers.',
+        'Participants could inspect more than one candidate before settling on a choice, making comparison between descriptions part of the task rather than an exceptional behavior.',
+        'A choice was considered interpretable when the accompanying explanation connected the selected space to the scenario, including any uncertainty the participant believed remained after reading.',
+        'The fictional design did not include physical visits to selected spaces, so later occupancy, actual connection quality, and experienced comfort were outside the observations described here.',
+        'This boundary keeps the example focused on an initial search interaction and makes clear which aspects of real campus use would require a different evaluation.'
+      ]
+    },
+    'methods-procedure': {
+      tiny: 'Participants chose spaces and explained.',
+      details: [
+        'At the start of each scenario, the moderator asked participants to consider the intended activity and identify the conditions they would need from a study space.',
+        'Participants then used the preference controls and inspected the resulting descriptions, explaining what information encouraged them to keep considering a space or look for alternatives.',
+        'The moderator invited participants to describe uncertainty in their own terms, including conditions they could not infer from the map or information they wanted clarified.',
+        'Task completion referred to reaching a stated choice within the fictional search, rather than confirming that the destination was available, accessible, or suitable upon arrival.',
+        'Confidence ratings captured participants’ reported certainty about that immediate decision and were interpreted alongside their comments, without treating the ratings as an independent accuracy measure.',
+        'Comments about missing information were retained even when participants completed a task, because selecting a destination could coexist with reservations about the quality of its description.',
+        'Researchers compared the reasons given across the three scenarios to identify where the same condition supported one activity but created difficulty or uncertainty for another.',
+        'The discussion of expected campus use asked how participants might check a description before travelling and what would make them reconsider a choice already made.',
+        'Moderation supported explanation of the decision process, but it also meant the example could not establish how students would search independently while managing everyday distractions.',
+        'The account kept observed choices, reported confidence, and suggestions for improvement distinct so that a request for a feature was not presented as demonstrated benefit.',
+        'No followup visit or later study session formed part of this fictional procedure, and the record therefore contained no direct observation of subsequent learning or comfort.',
+        'The procedure supplied qualitative context for interpreting choices while preserving the limited meaning of completion and confidence within the scenario based search activity described here.'
+      ]
+    },
+    'methods-comparison': {
+      tiny: 'Participants compared two map formats.',
+      details: [
+        'The comparison used equivalent search purposes so that participants could explain how each map supported the same kind of decision without introducing an unrelated task.',
+        'The conventional map emphasized building locations, providing a familiar way to discuss proximity while leaving practical conditions to be inferred or sought from other sources.',
+        'Alternating presentation order addressed one possible source of familiarity, although it could not remove everything participants learned while completing an earlier search in the session.',
+        'Researchers treated differences in explanations as prompts for interpretation rather than proof that one interface would produce better destinations during independent campus use.',
+        'The fictional comparison did not provide a basis for estimating an effect size or attributing reported confidence solely to the organization of either map.',
+        'Participants could mention information they wished both maps supplied, allowing discussion to include shared limitations as well as differences in the search experience.',
+        'Matching scenarios helped maintain a common context for comments, while the selected destinations could still differ according to the priorities participants expressed during each search.',
+        'A later evaluation would need to examine task equivalence and learning effects more closely before making comparative claims about speed, accuracy, or sustained usefulness.'
+      ]
+    },
+    'results-main': {
+      tiny: 'Conditions helped participants explain choices.',
+      details: [
+        'Within this fictional account, the central observation concerns the explanations attached to selections: students related visible conditions to the activity they were trying to accommodate.',
+        'Noise information gave participants a way to discuss whether a place appeared compatible with concentration or conversation, instead of relying entirely on a building’s name.',
+        'Seating descriptions similarly provided a concrete basis for discussing practical fit, while leaving open questions about whether a suitable seat would actually be free.',
+        'The emphasis on practical fit did not mean distance became irrelevant; it showed how location could be considered alongside conditions rather than determining the choice alone.',
+        'Explanations also made tradeoffs visible when a destination seemed promising for one requirement but left another uncertain, such as combining quiet surroundings with permission to speak.',
+        'These comments support describing the information as useful for articulating a choice within the scenario, rather than establishing that the selected destinations were objectively better.',
+        'Completing a search showed that participants could reach a stated decision using the prototype, but did not verify the conditions they would encounter after travelling.',
+        'Reported confidence therefore remains a description of participants’ immediate judgment, with no assumption that confidence was calibrated against independently verified information about each destination.',
+        'The fictional observations do not identify a universally preferred space or imply that the same map settings would suit every student completing a similar activity.',
+        'Taken together, the explanations illustrate a possible role for contextual descriptions in a search interaction while leaving actual suitability and subsequent study experience unmeasured.'
+      ]
+    },
+    'results-detail': {
+      tiny: 'Information freshness remained a concern.',
+      details: [
+        'Questions about freshness concerned the link between a useful description and conditions at the time of a visit, especially when demand could change during the day.',
+        'A description of generally quiet surroundings could still leave students uncertain about temporary events, nearby conversations, or changes in how a room was being used.',
+        'Requests for update times indicated that participants wanted context for judging a description, without establishing that timestamps alone would resolve concerns about its accuracy.',
+        'The comments distinguish relatively stable features, such as the presence of outlets, from conditions whose usefulness depends more strongly on the moment of a search.',
+        'Even stable features may require checking after maintenance or room changes, so an older description cannot automatically be treated as sufficient for every planned activity.',
+        'Participants’ concerns also limit how the main observation should be interpreted: being able to explain a choice does not remove uncertainty about the information supporting it.',
+        'A visible update record could help communicate when someone last checked a space, while still leaving the student to judge what might have changed subsequently.',
+        'The fictional record does not show whether participants would consult such records in everyday use or how much additional detail they would tolerate before searching elsewhere.',
+        'These questions point to maintenance and communication as parts of the design problem, alongside the way preferences are entered and candidate spaces are displayed.',
+        'The secondary detail therefore qualifies the apparent usefulness of descriptions by making information quality part of the decision, rather than treating every listed condition as assured.'
+      ]
+    },
+    'conclusion-implication': {
+      tiny: 'Make practical conditions visible.',
+      details: [
+        'The design implication is to help students understand why a space might fit an activity and what uncertainty remains before they decide to travel there.',
+        'Descriptions should make relevant conditions understandable in context, allowing students to compare the requirements of reading, group discussion, and online participation using their own priorities.',
+        'Information freshness belongs in that context because a useful description can become misleading when students cannot judge how recently its underlying conditions were checked.',
+        'A visible update time should therefore communicate a limited fact about checking, without implying a reservation or a guarantee that current occupancy has been verified.',
+        'Clear distinctions between stable features and changing conditions could help explain what a map can reasonably support during the initial search for a suitable destination.',
+        'The example also suggests preserving room for judgment, since a promising match may omit a condition that matters to a particular student or planned activity.',
+        'Making the reasons behind a suggestion inspectable would let students evaluate those omissions and compare alternatives before committing to a choice within the map.',
+        'Further design work should connect those descriptions to a realistic maintenance process so that the interface does not promise information its operators cannot reliably provide.',
+        'These implications remain proposals informed by a fictional scenario, and their value would need to be examined with actual students in realistic campus situations.',
+        'The intended contribution is a clearer set of questions about practical fit and trustworthy descriptions, with claims about successful real visits reserved for future evidence.'
+      ]
+    },
+    'conclusion-limit': {
+      tiny: 'Real world benefits remain untested.',
+      details: [
+        'Because the study is fictional, its narrative illustrates how an abstract can describe an evaluation and should not be cited as evidence about student behavior.',
+        'Even an actual formative study with the described scope would offer limited grounds for generalizing across campuses with different buildings, services, populations, and access arrangements.',
+        'Moderated scenario tasks would also leave uncertainty about independent searches made under time pressure, with changing plans and distractions outside the session setting.',
+        'Reported confidence would need careful interpretation because students may feel certain about a destination even when the available description omits an important practical condition.',
+        'Physical visits would be needed to examine whether selected spaces match expectations, including the difference between generally described features and conditions encountered on arrival.',
+        'Repeated use would raise further questions about whether information stays current and whether students continue consulting the map after becoming more familiar with campus.',
+        'Evaluation should include varied access needs and study activities, with opportunities for participants to explain requirements that the original preference controls do not capture.',
+        'A comparison with existing resources would need suitable tasks and measures before supporting claims that the preference map improves speed, accuracy, or decision quality.',
+        'Longer term learning outcomes would require separate evidence and an appropriate study design; they cannot be inferred from completing searches or reporting confidence during a session.',
+        'The example consequently supports exploration of the design questions while retaining clear boundaries around what the imagined procedure, observations, and conclusions can establish.'
+      ]
+    }
+  };
+  root.WordShiftPresets = presets;
+  if (typeof module !== 'undefined' && module.exports) module.exports = presets;
+})(typeof globalThis !== 'undefined' ? globalThis : window);
+</script>
+<script>(function (root) {
+  'use strict';
+  const presets = root.WordShiftPresets || (typeof module !== 'undefined' && module.exports ? require('./presets.js') : {});
+  const sections = [
+    { id: 'background', name: 'Background', color: '#3c7865' },
+    { id: 'methods', name: 'Methods', color: '#587caa' },
+    { id: 'results', name: 'Results', color: '#bd8240' },
+    { id: 'conclusion', name: 'Conclusion', color: '#91749f' }
+  ];
+  const blocks = [
+    { id: 'background-context', section: 'background', label: 'Research context', initial: true,
+      full: 'University students often struggle to find suitable places to study because campus maps show buildings but rarely describe noise, seating, accessibility, or the availability of power outlets.',
+      short: 'Campus maps rarely describe the conditions students need when choosing a place to study.' },
+    { id: 'background-gap', section: 'background', label: 'Research question', initial: true,
+      full: 'We explored whether a map organized around study preferences could help students make more confident choices while navigating an unfamiliar campus.',
+      short: 'We explored whether a study preference map could support more confident choices.' },
+    { id: 'background-example', section: 'background', label: 'Motivating example', initial: true,
+      full: 'For example, a student preparing for an online seminar might need a quiet room with reliable connectivity rather than the nearest library.',
+      short: 'An online seminar may require quiet space and reliable connectivity.' },
+    { id: 'methods-design', section: 'methods', label: 'Study design', initial: true,
+      full: 'In a fictional formative study, twenty four students used an interactive campus map to locate study spaces for three everyday scenarios. Scenarios covered individual reading, a small group project, and an online seminar, representing different combinations of social and environmental needs.',
+      short: 'Twenty four students tested a campus map across three study scenarios in this fictional study.' },
+    { id: 'methods-procedure', section: 'methods', label: 'Procedure', initial: true,
+      full: 'Participants selected preferences, inspected space descriptions, and explained their choices during moderated sessions; researchers recorded task completion, confidence ratings, and comments about missing information. Sessions ended with a discussion of expected real campus use.',
+      short: 'Moderated sessions recorded task completion, confidence ratings, and comments as participants selected preferences and inspected spaces.' },
+    { id: 'methods-comparison', section: 'methods', label: 'Comparison detail', initial: false,
+      full: 'Each participant also completed a matched search using a conventional building map, with presentation order alternated to reduce the influence of familiarity.',
+      short: 'Participants compared both maps in alternating order.' },
+    { id: 'results-main', section: 'results', label: 'Main finding', initial: true,
+      full: 'Students completed most searches and reported that visible information about noise and seating helped them explain why a particular space suited their needs. Their explanations emphasized practical fit over proximity to buildings.',
+      short: 'Students reported that noise and seating information helped them choose suitable spaces.' },
+    { id: 'results-detail', section: 'results', label: 'Secondary detail', initial: true,
+      full: 'Several participants nevertheless questioned whether descriptions reflected current conditions, especially during busy periods, and requested clearer indications of when information had last been updated.',
+      short: 'Participants questioned information freshness and requested visible update times.' },
+    { id: 'conclusion-implication', section: 'conclusion', label: 'Design implication', initial: true,
+      full: 'These observations suggest that preference based maps may support campus orientation when descriptions make practical conditions and information freshness visible.',
+      short: 'Preference based maps may help when practical conditions and information freshness are visible.' },
+    { id: 'conclusion-limit', section: 'conclusion', label: 'Study limitation', initial: true,
+      full: 'The small fictional sample motivates further evaluation across campuses and does not establish improvements in long term study outcomes.',
+      short: 'This small fictional study cannot establish long term learning benefits.' }
+  ];
+  const ids = sections.map(section => section.id);
+  const own = (object, key) => Object.prototype.hasOwnProperty.call(object, key);
+  const sum = (state, keys = ids) => keys.reduce((total, id) => total + state.targets[id], 0);
+  const clamp = (value, low, high) => Math.min(high, Math.max(low, Math.round(value)));
+  const clone = state => JSON.parse(JSON.stringify(state));
+  const count = value => String(value).trim().split(/\s+/).filter(word => /[A-Za-z0-9]/.test(word)).length;
+  const prepared = new Map();
+  const active = (state, blockId) => !!state.versions[blockId] && state.versions[blockId] !== 'off';
+
+  function options(blockId) {
+    if (prepared.has(blockId)) return prepared.get(blockId);
+    const block = blocks.find(item => item.id === blockId);
+    if (!block) return [];
+    const preset = presets[blockId] || {};
+    const result = [{version:'tiny', text:preset.tiny}, {version:'short', text:block.short}, {version:'full', text:block.full}];
+    let expanded = block.full;
+    (preset.details || []).forEach((sentence, index) => {
+      expanded += ' ' + sentence;
+      result.push({version:`detail-${index + 1}`, text:expanded});
+    });
+    const unique = [...new Map(result.filter(item => item.text).map(item => [item.text, {...item, words:count(item.text)}])).values()].sort((a,b) => a.words - b.words);
+    prepared.set(blockId, unique);
+    return unique;
+  }
+
+  function initial() {
+    return {
+      budget: 300, mode: 'fixed',
+      targets: { background: 85, methods: 95, results: 65, conclusion: 55 },
+      locks: {}, versions: Object.fromEntries(blocks.map(block => [block.id, block.initial ? 'full' : 'off'])), edits: {}
+    };
+  }
+  function text(state, blockId) {
+    if (!active(state, blockId)) return '';
+    if (own(state.edits, blockId)) return state.edits[blockId];
+    const block = blocks.find(item => item.id === blockId);
+    return block ? block[state.versions[blockId]] || options(blockId).find(item => item.version === state.versions[blockId])?.text || '' : '';
+  }
+  function counts(state) {
+    const result = { total: 0, background: 0, methods: 0, results: 0, conclusion: 0 };
+    blocks.forEach(block => {
+      const words = count(text(state, block.id));
+      result[block.section] += words;
+      result.total += words;
+    });
+    return result;
+  }
+  // Largest remainders preserve integer totals, including when every weight is zero.
+  function distribute(state, keys, total) {
+    if (!keys.length) return;
+    const weight = sum(state, keys);
+    const parts = keys.map(id => {
+      const exact = total * (weight ? state.targets[id] / weight : 1 / keys.length);
+      return { id, value: Math.floor(exact), remainder: exact - Math.floor(exact) };
+    });
+    let remaining = total - parts.reduce((result, part) => result + part.value, 0);
+    parts.sort((a, b) => b.remainder - a.remainder);
+    parts.forEach(part => { state.targets[part.id] = part.value + (remaining-- > 0 ? 1 : 0); });
+  }
+  function allocate(state, sectionId, value) {
+    if (!ids.includes(sectionId) || state.locks[sectionId] || !Number.isFinite(value)) return state;
+    const others = ids.filter(id => id !== sectionId);
+    if (state.mode === 'free') {
+      const otherTotal = sum(state, others);
+      state.targets[sectionId] = clamp(value, Math.max(0, 50 - otherTotal), 2000 - otherTotal);
+      state.budget = sum(state);
+    } else {
+      const unlocked = others.filter(id => !state.locks[id]);
+      if (!unlocked.length) return state;
+      const lockedTotal = sum(state, others.filter(id => state.locks[id]));
+      state.targets[sectionId] = clamp(value, 0, state.budget - lockedTotal);
+      distribute(state, unlocked, state.budget - lockedTotal - state.targets[sectionId]);
+    }
+    return state;
+  }
+  function setBudget(state, value) {
+    if (!Number.isFinite(value)) return state;
+    const unlocked = ids.filter(id => !state.locks[id]);
+    const lockedTotal = sum(state, ids.filter(id => state.locks[id]));
+    if (!unlocked.length) { state.budget = sum(state); return state; }
+    state.budget = clamp(value, Math.max(50, lockedTotal), 2000);
+    distribute(state, unlocked, state.budget - lockedTotal);
+    return state;
+  }
+  function transfer(state, leftId, rightId, delta) {
+    if (!ids.includes(leftId) || !ids.includes(rightId) || leftId === rightId || state.locks[leftId] || state.locks[rightId] || !Number.isFinite(delta)) return state;
+    const amount = clamp(delta, -state.targets[rightId], state.targets[leftId]);
+    state.targets[leftId] -= amount;
+    state.targets[rightId] += amount;
+    return state;
+  }
+  function fit(state) {
+    const next = clone(state);
+    ids.forEach(id => {
+      if (next.locks[id]) return;
+      const included = blocks.filter(block => block.section === id && active(state, block.id));
+      const growing = next.targets[id] >= included.reduce((sum, block) => sum + count(own(next.edits, block.id) || (next.protected || {})[block.id] ? text(next, block.id) : block.full), 0);
+      const choices = included.map(block => own(next.edits, block.id) || (next.protected || {})[block.id]
+        ? [{version:next.versions[block.id], words:count(text(next,block.id))}]
+        : options(block.id).filter(option => growing ? option.words >= count(block.full) : option.words <= count(block.full)));
+      const minimum = choices.reduce((sum, list) => sum + list[0].words, 0);
+      const maximum = choices.reduce((sum, list) => sum + list[list.length-1].words, 0);
+      const target = Math.min(maximum, Math.max(minimum, next.targets[id]));
+      const weights = included.map(block => count(block.full));
+      const weight = weights.reduce((sum, words) => sum + words, 0) || 1;
+      let combinations = new Map([[0, {versions:[], penalty:0}]]);
+      choices.forEach((list, index) => {
+        const available = new Map(), share = target * weights[index] / weight;
+        for (const [used, candidate] of combinations) for (const option of list) {
+          const words = used + option.words;
+          if (words > target) continue;
+          const penalty = candidate.penalty + (option.words - share) ** 2 / Math.max(1, share);
+          if (!available.has(words) || available.get(words).penalty > penalty) available.set(words, {versions:[...candidate.versions, option.version], penalty});
+        }
+        combinations = available;
+      });
+      const best = combinations.get(Math.max(...combinations.keys()));
+      included.forEach((block, index) => { next.versions[block.id] = best.versions[index]; });
+    });
+    return next;
+  }
+  function limits(state, sectionId) {
+    return blocks.filter(block => block.section === sectionId && active(state, block.id)).reduce((range, block) => {
+      const fixed = own(state.edits, block.id) || (state.protected || {})[block.id];
+      const list = options(block.id);
+      range.min += fixed ? count(text(state, block.id)) : list[0].words;
+      range.max += fixed ? count(text(state, block.id)) : list[list.length-1].words;
+      return range;
+    }, {min:0, max:0});
+  }
+  const api = { sections, blocks, count, initial, text, counts, clone, allocate, setBudget, transfer, fit, active, options, limits };
+  root.WordShift = api;
+  if (typeof module !== 'undefined' && module.exports) module.exports = api;
+})(typeof globalThis !== 'undefined' ? globalThis : window);
+</script>
+<script>(function (root) {
+  'use strict';
+
+  function diff(before, after) {
+    if (typeof before !== 'string' || typeof after !== 'string') throw new TypeError('Diff inputs must be strings.');
+    if (before === after) return before ? [{ type: 'equal', text: before }] : [];
+    const left = before.match(/\s|\S+/gu) || [];
+    const right = after.match(/\s|\S+/gu) || [];
+    const result = [];
+    const append = (type, text) => {
+      if (!text) return;
+      const last = result[result.length - 1];
+      if (last && last.type === type) last.text += text;
+      else result.push({ type, text });
+    };
+    let start = 0;
+    while (start < left.length && start < right.length && left[start] === right[start]) start++;
+    let leftEnd = left.length, rightEnd = right.length;
+    while (leftEnd > start && rightEnd > start && left[leftEnd - 1] === right[rightEnd - 1]) {
+      leftEnd--;
+      rightEnd--;
+    }
+    append('equal', left.slice(0, start).join(''));
+    const rows = leftEnd - start, columns = rightEnd - start;
+    if (!rows || !columns || (rows + 1) * (columns + 1) > 250000) {
+      // shortcut: large changed middles use coarse edits; upgrade if long-document fine diffs become necessary.
+      append('delete', left.slice(start, leftEnd).join(''));
+      append('insert', right.slice(start, rightEnd).join(''));
+    } else {
+      const width = columns + 1;
+      const lengths = new Uint32Array((rows + 1) * width);
+      for (let i = rows - 1; i >= 0; i--) {
+        for (let j = columns - 1; j >= 0; j--) {
+          lengths[i * width + j] = left[start + i] === right[start + j]
+            ? 1 + lengths[(i + 1) * width + j + 1]
+            : Math.max(lengths[(i + 1) * width + j], lengths[i * width + j + 1]);
+        }
+      }
+      let i = 0, j = 0;
+      while (i < rows && j < columns) {
+        if (left[start + i] === right[start + j]) {
+          append('equal', left[start + i]);
+          i++;
+          j++;
+        } else if (lengths[(i + 1) * width + j] >= lengths[i * width + j + 1]) {
+          append('delete', left[start + i++]);
+        } else {
+          append('insert', right[start + j++]);
+        }
+      }
+      append('delete', left.slice(start + i, leftEnd).join(''));
+      append('insert', right.slice(start + j, rightEnd).join(''));
+    }
+    append('equal', left.slice(leftEnd).join(''));
+    const grouped = [];
+    for (let index = 0; index < result.length;) {
+      if (result[index].type === 'equal') {
+        grouped.push(result[index++]);
+        continue;
+      }
+      let removed = '', added = '';
+      // Whitespace alone should not split a contiguous phrase replacement into separate review markers.
+      while (index < result.length) {
+        const part = result[index];
+        if (part.type === 'equal') {
+          if (!/^\s+$/.test(part.text) || index === result.length - 1) break;
+          removed += part.text;
+          added += part.text;
+        } else if (part.type === 'delete') removed += part.text;
+        else added += part.text;
+        index++;
+      }
+      if (removed) grouped.push({ type: 'delete', text: removed });
+      if (added) grouped.push({ type: 'insert', text: added });
+    }
+    return grouped;
+  }
+
+  const api = { diff };
+  root.WordShiftDiff = api;
+  if (typeof module !== 'undefined' && module.exports) module.exports = api;
+})(typeof globalThis !== 'undefined' ? globalThis : window);
+</script>
+<script>(function (root) {
+  'use strict';
+  const differ = root.WordShiftDiff || (typeof module !== 'undefined' && module.exports ? require('./diff.js') : null);
+
+  function changes(before, after) {
+    return differ.diff(before, after).flatMap((part, index) => part.type === 'equal' ? [] : [{ index, type: part.type, text: part.text }]);
+  }
+
+  function decide(before, after, index, decision) {
+    if (decision !== 'accept' && decision !== 'reject') throw new TypeError('Review decision must be accept or reject.');
+    const parts = differ.diff(before, after);
+    if (!Number.isInteger(index) || index < 0 || index >= parts.length) throw new RangeError('Review change index is invalid or stale.');
+    if (parts[index].type === 'equal') throw new RangeError('Review change index points to unchanged text.');
+    let nextBefore = '', nextAfter = '', previousBefore = null, previousAfter = null;
+    parts.forEach((part, position) => {
+      let inBefore = part.type !== 'insert', inAfter = part.type !== 'delete';
+      if (position === index) {
+        if (decision === 'accept') inBefore = inAfter;
+        else inAfter = inBefore;
+      }
+      // Independent replacement decisions can keep both first words; preserve their word boundary.
+      const replacementBoundary = previous => previous && previous !== 'equal' && part.type !== 'equal' && previous !== part.type;
+      if (inBefore) {
+        nextBefore += (replacementBoundary(previousBefore) && /\S$/.test(nextBefore) && /^\S/.test(part.text) ? ' ' : '') + part.text;
+        previousBefore = part.type;
+      }
+      if (inAfter) {
+        nextAfter += (replacementBoundary(previousAfter) && /\S$/.test(nextAfter) && /^\S/.test(part.text) ? ' ' : '') + part.text;
+        previousAfter = part.type;
+      }
+    });
+    return { before: nextBefore, after: nextAfter };
+  }
+
+  const api = { changes, decide };
+  root.WordShiftReview = api;
+  if (typeof module !== 'undefined' && module.exports) module.exports = api;
+})(typeof globalThis !== 'undefined' ? globalThis : window);
+</script>
+<script>(() => {
+  'use strict';
+  const W = WordShift, $ = id => document.getElementById(id);
+  const colors = ['#d9e7ff', '#cce8d7', '#f5dfb8', '#e4ddf1'];
+  let state = W.initial(), draft = null, history = [], gesture = null, editorId = null, liveSection = null, selectedChange = null;
+  state.budget = W.counts(state).total;
+  W.sections.forEach(s => state.targets[s.id] = W.counts(state)[s.id]);
+  state.protected = {};
+  state.seen = {};
+  state.reviewed = {};
+  const resetState = W.clone(state);
+  const sectionName = id => W.sections.find(s => s.id === id).name;
+  const escape = value => String(value).replace(/[&<>"']/g, c => ({'&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;'}[c]));
+  const current = () => draft || state;
+  const marked = (parts,blockId) => parts.map((part,index) => part.type==='equal'?escape(part.text):`<button type="button" class="inline-review" data-select-block="${blockId}" data-select-part="${index}" aria-label="Review ${part.type==='insert'?'addition':'deletion'} in ${sectionName(W.blocks.find(b=>b.id===blockId).section)}: ${escape(part.text.trim().slice(0,90))}"><${part.type==='insert'?'ins':'del'} class="${part.type==='insert'?'diff-added':'diff-removed'}">${escape(part.text)}</${part.type==='insert'?'ins':'del'}></button>`).join('');
+  const compared = (before, after, blockId) => $('show-changes').checked ? marked(WordShiftDiff.diff(before,after),blockId) : escape(after);
+  const remember = () => { history.push({state:W.clone(state), draft:draft && W.clone(draft)}); if(history.length > 50) history.shift(); };
+  function notify(message) { $('toast').textContent=message; $('toast').classList.add('show'); clearTimeout(notify.timer); notify.timer=setTimeout(()=>$('toast').classList.remove('show'),3200); }
+  function syncConfig() { if(draft) for(const key of ['budget','mode','targets','locks','protected','reviewed']) draft[key]=W.clone(state[key]); }
+  function changedBlocks() { return W.blocks.filter(b => W.text(state,b.id) !== W.text(current(),b.id) || W.active(state,b.id) !== W.active(current(),b.id)); }
+  function cleanDraft() { if(draft && !changedBlocks().length) draft=null; }
+  function pendingChanges() {
+    return draft ? W.blocks.flatMap(block=>WordShiftReview.changes(W.text(state,block.id),W.text(draft,block.id)).map(change=>({...change,block}))) : [];
+  }
+  function writeReviewedText(target,id,text,omitted) {
+    target.versions[id]=text?'full':'off';
+    if(text || omitted) target.edits[id]=text || omitted;
+    else delete target.edits[id];
+    target.reviewed[id]=true;
+    if(text)target.seen[id]=true;
+  }
+  function decideChange(id,index,decision,snapshot) {
+    if(W.text(state,id)!==snapshot.before || W.text(current(),id)!==snapshot.after)return notify('The preview changed. Select this fragment again.');
+    if(current().protected[id])return notify('Unprotect this idea before reviewing it.');
+    const result=WordShiftReview.decide(snapshot.before,snapshot.after,index,decision);
+    remember();const next=W.clone(current());
+    writeReviewedText(state,id,result.before,snapshot.before||snapshot.after);
+    writeReviewedText(next,id,result.after,snapshot.after||snapshot.before);
+    draft=next;selectedChange=null;cleanDraft();render();
+    const nextButton=$('change-review').querySelector('[data-decision="accept"]');
+    (nextButton||$('undo')).focus({preventScroll:true});
+    notify(decision==='accept'?'Change accepted. Other edits remain available.':'Change rejected. Your accepted edits are kept.');
+  }
+  function bindReviewControls() {
+    document.querySelectorAll('[data-select-block]').forEach(button=>{
+      const id=button.dataset.selectBlock,index=Number(button.dataset.selectPart),snapshot={before:W.text(state,id),after:W.text(current(),id)};
+      button.onclick=()=>{
+        if(W.text(state,id)!==snapshot.before || W.text(current(),id)!==snapshot.after)return notify('The preview changed. Select the fragment again.');
+        selectedChange={id,index};render();
+        const target=$('change-review').querySelector(`[data-review-id="${id}"][data-review-index="${index}"]`);
+        target?.querySelector('button')?.focus({preventScroll:true});target?.scrollIntoView({block:'nearest'});
+      };
+    });
+    document.querySelectorAll('[data-decision]').forEach(button=>{
+      const id=button.dataset.block,index=Number(button.dataset.part),snapshot={before:W.text(state,id),after:W.text(current(),id)};
+      button.onclick=()=>decideChange(id,index,button.dataset.decision,snapshot);
+    });
+  }
+  function allocationUpdate(fn, sectionId) {
+    selectedChange=null;
+    fn(state); syncConfig();
+    draft=W.fit(current());
+    liveSection=sectionId || 'background';
+    cleanDraft(); render();
+  }
+  function startGesture() { if(!gesture) gesture={state:W.clone(state),draft:draft && W.clone(draft)}; }
+  function finishGesture() { if(gesture && (JSON.stringify(gesture.state)!==JSON.stringify(state) || JSON.stringify(gesture.draft)!==JSON.stringify(draft))) history.push(gesture); gesture=null; $('undo').disabled=!history.length; }
+  function stageVersion(id,version) {
+    if(current().protected[id]) return notify('Unprotect this idea before changing it.');
+    remember(); liveSection=null;selectedChange=null; draft ||= W.clone(state); draft.versions[id]=version; cleanDraft(); render();
+  }
+  function addIdea(id, destination) {
+    const block=W.blocks.find(b=>b.id===id);
+    if(!block) return notify('Drag an idea from the exchange desk or shelf.');
+    if(destination && block.section!==destination) return notify(`This idea belongs in ${sectionName(block.section)}. Drop it there or use its Add button.`);
+    if(current().versions[id]!=='off') return notify('This idea is already in the preview.');
+    stageVersion(id,'full'); notify(`Added to ${sectionName(block.section)}. Review the exchange before applying.`);
+  }
+  function buildControls() {
+    $('allocation-bar').innerHTML = W.sections.map((s,i)=>`<div class="allocation-segment" id="segment-${s.id}" style="background:${colors[i]}"><span>${s.name}</span><strong id="segment-value-${s.id}"></strong></div>`).join('') + W.sections.slice(0,-1).map((s,i)=>`<div class="boundary" id="boundary-${i}" role="slider" tabindex="0" aria-label="Transfer words from ${s.name} to ${W.sections[i+1].name}" aria-valuemin="0">↔</div>`).join('');
+    $('section-controls').innerHTML=W.sections.map((s,i)=>`<div class="section-control"><div class="control-head"><span class="dot" style="background:${colors[i]};border:1px solid ${s.color}"></span><label for="target-${s.id}" class="section-name">${s.name}</label><button class="lock-button" data-lock="${s.id}" aria-label="Lock ${s.name} allocation" aria-pressed="false">Lock</button></div><div class="section-range-row"><input type="range" id="target-${s.id}" min="0" max="2000" aria-label="${s.name} target slider"><input type="number" id="number-${s.id}" min="0" max="2000" aria-label="${s.name} target words"></div><p class="control-meta" id="meta-${s.id}"></p></div>`).join('');
+    W.sections.forEach(s=> {
+      const range=$(`target-${s.id}`), number=$(`number-${s.id}`);
+      range.addEventListener('pointerdown',startGesture);
+      range.addEventListener('input',()=>{startGesture(); allocationUpdate(st=>W.allocate(st,s.id,Number(range.value)),s.id);});
+      range.addEventListener('change',finishGesture);
+      const commitNumber=()=>{if(number.value===''){render();return;}if(Number(number.value)===state.targets[s.id])return;remember();allocationUpdate(st=>W.allocate(st,s.id,Number(number.value)),s.id);};
+      number.addEventListener('change',commitNumber);number.addEventListener('blur',commitNumber);number.addEventListener('keydown',e=>{if(e.key==='Enter')number.blur();});
+    });
+    document.querySelectorAll('[data-lock]').forEach(button=>button.onclick=()=>{remember(); const id=button.dataset.lock; state.locks[id]=!state.locks[id]; syncConfig(); render();});
+    W.sections.slice(0,-1).forEach((s,i)=>{
+      const handle=$(`boundary-${i}`), right=W.sections[i+1];
+      handle.addEventListener('keydown',event=>{
+        if(!['ArrowLeft','ArrowRight','Home','End'].includes(event.key)) return;
+        event.preventDefault(); remember();
+        const delta=event.key==='Home'?state.targets[s.id]:event.key==='End'?-state.targets[right.id]:(event.key==='ArrowLeft'?1:-1)*(event.shiftKey?10:1);
+        allocationUpdate(st=>W.transfer(st,s.id,right.id,delta),delta>=0?right.id:s.id);
+      });
+      handle.addEventListener('pointerdown',event=>{
+        if(state.locks[s.id] || state.locks[right.id]) return;
+        event.preventDefault(); startGesture(); const initial=W.clone(state), x=event.clientX, width=$('allocation-bar').getBoundingClientRect().width;
+        handle.setPointerCapture(event.pointerId);
+        const move=e=>{state.targets={...initial.targets}; const delta=Math.round((x-e.clientX)/width*initial.budget); allocationUpdate(st=>W.transfer(st,s.id,right.id,delta),delta>=0?right.id:s.id);};
+        const end=()=>{handle.removeEventListener('pointermove',move);handle.removeEventListener('pointerup',end);handle.removeEventListener('pointercancel',end);finishGesture();};
+        handle.addEventListener('pointermove',move);handle.addEventListener('pointerup',end);handle.addEventListener('pointercancel',end);
+      });
+    });
+  }
+  function renderNumbers() {
+    const shown=current(), counts=W.counts(shown), accepted=W.counts(state), pending=pendingChanges();
+    $('total-number').value=state.budget; $('total-range').value=state.budget;
+    const allLocked=W.sections.every(s=>state.locks[s.id]); $('total-range').disabled=allLocked; $('total-number').disabled=allLocked;
+    $('usage-number').textContent=`${counts.total} / ${state.budget}`;
+    const difference=state.budget-counts.total;
+    $('usage-status').textContent=difference<0?`Working: ${-difference} words over limit`:`Working: ${difference} words available`;
+    $('accepted-count').textContent=`Accepted ${accepted.total} words · ${pending.length} pending`;
+    $('accepted-count').classList.toggle('accepted-over',accepted.total>state.budget);
+    document.querySelector('.usage').classList.toggle('over',difference<0);
+    let cumulative=0;
+    W.sections.forEach((s,i)=>{
+      const target=state.targets[s.id]; $(`segment-${s.id}`).style.width=`${target/state.budget*100}%`; $(`segment-value-${s.id}`).textContent=target;
+      $(`target-${s.id}`).value=target; $(`target-${s.id}`).max=state.mode==='fixed'?state.budget:2000; $(`target-${s.id}`).disabled=!!state.locks[s.id];
+      $(`number-${s.id}`).value=target; $(`number-${s.id}`).disabled=!!state.locks[s.id];
+      const reviewed=W.blocks.some(b=>b.section===s.id&&state.reviewed[b.id]);
+      const range=W.limits(shown,s.id), limitNote=reviewed?' · Reviewed text kept':target>range.max?' · Most detailed preset':counts[s.id]>target?' · Minimum / protected text':'';
+      $(`meta-${s.id}`).textContent=`${counts[s.id]} actual / ${target} requested${limitNote}`;
+      const lock=document.querySelector(`[data-lock="${s.id}"]`); lock.setAttribute('aria-pressed',!!state.locks[s.id]);lock.textContent=state.locks[s.id]?'Locked':'Lock';lock.setAttribute('aria-label',`${state.locks[s.id]?'Unlock':'Lock'} ${s.name} allocation`);
+      cumulative+=target;
+      if(i<3){const handle=$(`boundary-${i}`);handle.style.left=`${cumulative/state.budget*100}%`;handle.setAttribute('aria-valuenow',target);handle.setAttribute('aria-valuemax',target+state.targets[W.sections[i+1].id]);handle.setAttribute('aria-valuetext',`${s.name} ${target} words, ${W.sections[i+1].name} ${state.targets[W.sections[i+1].id]} words`);handle.setAttribute('aria-disabled',!!(state.locks[s.id]||state.locks[W.sections[i+1].id]));}
+    });
+    document.querySelectorAll('[data-mode]').forEach(b=>b.setAttribute('aria-pressed',b.dataset.mode===state.mode));
+    $('mode-hint').textContent=state.mode==='fixed'?'Total stays fixed. Unlocked sections share the adjustment.':'Each section grows independently. The total follows your allocation.';
+    $('undo').disabled=!history.length;
+  }
+  function renderDocument() {
+    const shown=current(), counts=W.counts(shown), before=W.counts(state);
+    $('draft-badge').textContent=draft?`Working preview · ${pendingChanges().length} pending`:'Accepted text';$('draft-badge').classList.toggle('pending',!!draft);
+    $('document-count').textContent=`${counts.total} working words · ${before.total} accepted`;
+    $('document').innerHTML=W.sections.map((s,i)=>{
+      const blocks=W.blocks.filter(b=>b.section===s.id && (W.active(shown,b.id) || ($('show-changes').checked && W.active(state,b.id))));
+      return `<section class="doc-section" data-drop="${s.id}" aria-label="${s.name} drop area"><div class="doc-section-head"><div class="section-title"><span class="dot" style="background:${colors[i]};border:1px solid ${s.color}"></span><h3>${s.name}</h3></div><span class="section-stats ${counts[s.id]>shown.targets[s.id]?'over':''}">${counts[s.id]} actual / ${shown.targets[s.id]} target</span></div>${blocks.map(b=>{
+        const text=W.text(shown,b.id), old=W.text(state,b.id), changed=text!==old, isProtected=shown.protected[b.id];
+        if(!W.active(shown,b.id))return `<div class="block removed-block"><p>${compared(old,'',b.id)}</p><div class="block-tools"><span class="block-words">${escape(b.label)} · ${W.count(old)} words removed in preview</span><button data-version="${b.id}" data-next="${state.versions[b.id]}">Restore</button></div></div>`;
+        const options=W.options(b.id), position=options.findIndex(option=>option.version===shown.versions[b.id]);
+        return `<div class="block ${changed?(W.count(text)>W.count(old)?'added':'shortened'):''} ${isProtected?'protected':''}"><p>${compared(old,text,b.id)}</p><div class="block-tools"><span class="block-words">${escape(b.label)} · ${W.count(text)}w${state.reviewed[b.id]?' · reviewed, kept during resizing':''}</span><button data-edit="${b.id}">Edit</button>${!Object.hasOwn(shown.edits,b.id)?`<button data-version="${b.id}" data-next="${options[Math.max(0,position-1)].version}" ${isProtected||position<=0?'disabled':''}>Shorten</button><button data-version="${b.id}" data-next="${options[Math.min(options.length-1,position+1)].version}" ${isProtected||position===options.length-1?'disabled':''}>Expand</button>`:''}<button data-shelve="${b.id}" ${isProtected?'disabled':''}>Shelve</button><button data-protect="${b.id}" class="${isProtected?'protected':''}" aria-pressed="${!!isProtected}" aria-label="${isProtected?'Unprotect':'Protect'} ${escape(b.label)}">${isProtected?'Protected':'Protect'}</button></div></div>`;
+      }).join('') || '<p class="empty-section">Drop an idea here or restore one from the shelf.</p>'}</section>`;
+    }).join('');
+    $('document').querySelectorAll('[data-edit]').forEach(b=>b.onclick=()=>openEditor(b.dataset.edit));
+    $('document').querySelectorAll('[data-version]').forEach(b=>b.onclick=()=>stageVersion(b.dataset.version,b.dataset.next));
+    $('document').querySelectorAll('[data-shelve]').forEach(b=>b.onclick=()=>stageVersion(b.dataset.shelve,'off'));
+    $('document').querySelectorAll('[data-protect]').forEach(b=>b.onclick=()=>{remember();const id=b.dataset.protect;state.protected[id]=!state.protected[id];syncConfig();render();});
+    $('document').querySelectorAll('[data-drop]').forEach(zone=>{
+      zone.ondragover=event=>{event.preventDefault();zone.classList.add('drop-active');};
+      zone.ondragleave=()=>zone.classList.remove('drop-active');
+      zone.ondrop=event=>{event.preventDefault();addIdea(event.dataTransfer.getData('text/plain'),zone.dataset.drop);};
+    });
+  }
+  function ideaCard(block,restore) {
+    const text=Object.hasOwn(current().edits,block.id)?current().edits[block.id]:block.full;
+    return `<article class="idea-card" draggable="true" data-drag="${block.id}"><div class="idea-top"><h4>${escape(block.label)}</h4><span class="word-cost">+${W.count(text)} words</span></div><p>${escape(text)}</p><span class="idea-origin">${restore?'Previously in':'For'} ${sectionName(block.section)}</span><button data-add="${block.id}">${restore?'Restore to':'Add to'} ${sectionName(block.section)} <span aria-hidden="true">↗</span></button></article>`;
+  }
+  function renderDesk() {
+    const shown=current(), changed=changedBlocks(), counts=W.counts(shown), before=W.counts(state), pending=pendingChanges();
+    const library=W.blocks.filter(b=>!b.initial && shown.versions[b.id]==='off' && !shown.seen[b.id]);
+    const shelf=W.blocks.filter(b=>shown.versions[b.id]==='off' && (b.initial || shown.seen[b.id]));
+    $('library').innerHTML=library.map(b=>ideaCard(b,false)).join('') || '<p class="section-description">Your ideas are in the draft. Add another below.</p>';
+    $('shelf-number').textContent=`${shelf.length} idea${shelf.length===1?'':'s'}`;
+    $('shelf').innerHTML=shelf.map(b=>ideaCard(b,true)).join('') || '<div class="empty-shelf">Ideas you set aside will wait here.</div>';
+    document.querySelectorAll('[data-drag]').forEach(card=>card.ondragstart=event=>{event.dataTransfer.setData('text/plain',card.dataset.drag);event.dataTransfer.effectAllowed='copy';});
+    document.querySelectorAll('[data-add]').forEach(b=>b.onclick=()=>addIdea(b.dataset.add));
+    $('exchange').hidden=!draft;
+    if(!draft) return;
+    const net=counts.total-before.total;$('net-change').textContent=`${net>=0?'+':''}${net} words`;
+    $('change-summary').innerHTML=`<p class="review-intro">${pending.length} pending fragments across ${changed.length} blocks. Select a marked phrase or decide below. Accepted text: <strong>${before.total} words</strong>.</p>`;
+    $('change-review').innerHTML=pending.map(change=>{const {block,index,type,text}=change,addition=type==='insert',selected=selectedChange?.id===block.id&&selectedChange.index===index,locked=!!shown.protected[block.id];return `<article class="review-card ${selected?'selected':''}" data-review-id="${block.id}" data-review-index="${index}"><div class="review-card-head"><strong>${addition?'Addition':'Deletion'} <span>${addition?'+':'−'}${W.count(text)}w</span></strong><span>${sectionName(block.section)}</span></div><p class="review-block-label">${escape(block.label)}</p><p class="review-fragment-text"><${addition?'ins':'del'} class="${addition?'diff-added':'diff-removed'}">${escape(text)}</${addition?'ins':'del'}></p><div class="review-actions"><button data-decision="accept" data-block="${block.id}" data-part="${index}" aria-label="Accept ${addition?'addition':'deletion'} in ${sectionName(block.section)}: ${escape(text.trim().slice(0,90))}" ${locked?'disabled':''}>Accept</button><button data-decision="reject" data-block="${block.id}" data-part="${index}" aria-label="Reject ${addition?'addition':'deletion'} in ${sectionName(block.section)}: ${escape(text.trim().slice(0,90))}" ${locked?'disabled':''}>Reject</button></div></article>`;}).join('');
+    const candidates=W.blocks.filter(b=>state.versions[b.id]!=='off' && !shown.protected[b.id] && !Object.hasOwn(shown.edits,b.id) && W.count(b.short)<W.count(W.text(state,b.id)));
+    $('cuts').innerHTML=candidates.map(b=>{
+      const shelfOption=b.id==='background-example', next=shelfOption?'off':'short', saving=W.count(W.text(state,b.id))-(shelfOption?0:W.count(b.short)), checked=shown.versions[b.id]===next;
+      return `<label class="cut-option"><input type="checkbox" data-cut="${b.id}" data-next="${next}" ${checked?'checked':''}><span><strong>${shelfOption?'Set aside the example':`Shorten ${b.label.toLowerCase()}`}</strong><small>${shelfOption?'Save it on the shelf. You can bring it back.':escape(b.short)}</small></span><em>−${saving}w</em></label>`;
+    }).join('') || '<p class="section-description">Use Edit or Shelve in the document to make more room, or increase the total limit.</p>';
+    $('cuts').querySelectorAll('[data-cut]').forEach(box=>box.onchange=()=>stageVersion(box.dataset.cut,box.checked?box.dataset.next:state.versions[box.dataset.cut]));
+    const remaining=state.budget-counts.total;
+    $('exchange-balance').textContent=remaining<0?`Find ${-remaining} more words, or raise the total limit.`:`Fits your budget · ${remaining} words to spare.`;
+    $('exchange-balance').classList.toggle('over',remaining<0);$('apply').disabled=remaining<0 || !changed.length;
+    $('apply').textContent=remaining<0?`${-remaining} words over budget`:'Accept all remaining';
+  }
+  function renderResize() {
+    const selected=liveSection || changedBlocks()[0]?.section;
+    $('resize-preview').hidden=!selected;
+    if(!selected)return;
+    const shown=current(), counts=W.counts(shown), before=W.counts(state);
+    $('resize-delta').textContent=`${before.total} → ${counts.total} words in the document`;
+    $('resize-tabs').innerHTML=W.sections.map(s=>{const delta=counts[s.id]-before[s.id];return `<button id="resize-tab-${s.id}" role="tab" tabindex="${selected===s.id?0:-1}" aria-selected="${selected===s.id}" aria-controls="resize-text" data-resize-section="${s.id}">${s.name}<span>${counts[s.id]} words <em>${delta===0?'':`(${delta>0?'+':''}${delta})`}</em></span></button>`;}).join('');
+    $('resize-tabs').querySelectorAll('[data-resize-section]').forEach(button=>{
+      const select=id=>{liveSection=id;renderResize();bindReviewControls();$(`resize-tab-${id}`).focus();};
+      button.onclick=()=>select(button.dataset.resizeSection);
+      button.onkeydown=event=>{
+        if(!['ArrowLeft','ArrowRight','Home','End'].includes(event.key))return;
+        event.preventDefault();const index=W.sections.findIndex(s=>s.id===selected);
+        select(W.sections[event.key==='Home'?0:event.key==='End'?3:(index+(event.key==='ArrowRight'?1:3))%4].id);
+      };
+    });
+    $('resize-text').setAttribute('aria-labelledby',`resize-tab-${selected}`);
+    const blocks=W.blocks.filter(b=>b.section===selected && (W.active(state,b.id)||W.active(shown,b.id)));
+    const comparisons=blocks.map(b=>({id:b.id,old:W.text(state,b.id),next:W.text(shown,b.id),parts:WordShiftDiff.diff(W.text(state,b.id),W.text(shown,b.id))}));
+    const stats=comparisons.flatMap(item=>item.parts).reduce((sum,part)=>{if(part.type==='insert')sum.added+=W.count(part.text);if(part.type==='delete')sum.removed+=W.count(part.text);return sum;},{added:0,removed:0});
+    $('resize-change-count').textContent=`+${stats.added} added · −${stats.removed} removed in ${sectionName(selected)}`;
+    const original=comparisons.filter(item=>item.old).map(item=>`<p>${escape(item.old)}</p>`).join('');
+    const revised=comparisons.filter(item=>item.next||($('show-changes').checked&&item.old)).map(item=>`<p>${$('show-changes').checked?marked(item.parts,item.id):escape(item.next)}</p>`).join('');
+    $('resize-text').innerHTML=`<div class="comparison-column"><h4>Accepted <span>${before[selected]} words</span></h4><div class="comparison-copy comparison-before" tabindex="0" aria-label="Accepted ${sectionName(selected)} text">${original||'<p class="comparison-empty">No content accepted here yet.</p>'}</div></div><div class="comparison-column"><h4>Working preview ${$('show-changes').checked?'<small>with changes</small>':''}<span>${counts[selected]} words</span></h4><div class="comparison-copy comparison-after" tabindex="0" aria-label="Working ${sectionName(selected)} text">${revised||'<p class="comparison-empty">No content in the working preview.</p>'}</div></div>`;
+    const range=W.limits(shown,selected), requested=shown.targets[selected];
+    const limit=state.locks[selected]?'This section is locked.':requested>range.max?`Most detailed preset: ${range.max} words.`:counts[selected]>requested?'Minimum or protected text exceeds this request.':'';
+    $('resize-note').textContent=`Select a marked phrase to accept or reject it. Reviewed blocks stay fixed during resizing. Deletions are excluded from working counts and exports. ${limit}`;
+  }
+  function render() {renderNumbers();renderDocument();renderDesk();renderResize();bindReviewControls();}
+  function openEditor(id) {
+    editorId=id;const block=id && W.blocks.find(b=>b.id===id);
+    if(block && current().protected[id]) return notify('Unprotect this idea before editing it.');
+    $('edit-title').textContent=block?'Edit this idea':'Write your own idea';
+    $('idea-label').value=block?block.label:'';$('idea-section').value=block?block.section:'methods';
+    $('idea-label').disabled=!!block;$('idea-section').disabled=!!block;
+    $('edit-text').value=block?W.text(current(),id):'';$('edit-count').textContent=`${W.count($('edit-text').value)} words`;
+    $('edit-dialog').showModal();$('edit-text').focus();
+  }
+  $('edit-text').oninput=()=>$('edit-count').textContent=`${W.count($('edit-text').value)} words`;
+  $('edit-form').onsubmit=event=>{
+    event.preventDefault();const text=$('edit-text').value.trim();
+    if(!editorId && !text) return notify('Write an idea before adding it.');
+    remember();liveSection=null;selectedChange=null;draft ||= W.clone(state);
+    if(!editorId){editorId=`custom-${Date.now()}`;W.blocks.push({id:editorId,section:$('idea-section').value,label:$('idea-label').value.trim()||'Your idea',initial:false,full:text,short:text});state.versions[editorId]='off';draft.versions[editorId]='full';}
+    draft.edits[editorId]=text;cleanDraft();$('edit-dialog').close();render();
+  };
+  $('close-edit').onclick=()=>$('edit-dialog').close();$('custom').onclick=()=>openEditor(null);
+  $('show-changes').onchange=render;
+  $('help').onclick=()=>$('help-dialog').showModal();$('close-help').onclick=()=>$('help-dialog').close();
+  $('apply').onclick=()=>{
+    if(!draft || W.counts(draft).total>state.budget) return;
+    remember();liveSection=null;selectedChange=null;state=W.clone(draft);draft=null;W.blocks.forEach(b=>{if(W.active(state,b.id))state.seen[b.id]=true;});render();notify('Remaining changes accepted.');
+  };
+  $('cancel').onclick=()=>{remember();liveSection=null;selectedChange=null;draft=null;render();notify('Pending changes rejected. Accepted edits kept.');};
+  $('undo').onclick=()=>{const previous=history.pop();if(!previous)return;liveSection=null;selectedChange=null;state=previous.state;draft=previous.draft;render();notify('Restored the previous editing state.');};
+  $('reset').onclick=()=>{remember();liveSection=null;selectedChange=null;state=W.clone(resetState);draft=null;render();notify('Demo reset. Use Undo to bring your session back.');};
+  $('export').onclick=()=>{
+    const shown=current(); const body=`A better place to study\n${draft?`Working preview — ${pendingChanges().length} pending changes\n`:''}\n`+W.sections.map(s=>`${s.name}\n${W.blocks.filter(b=>b.section===s.id).map(b=>W.text(shown,b.id)).filter(Boolean).join('\n\n')}`).join('\n\n')+`\n\n${W.counts(shown).total} words · Limit ${shown.budget}\nFictional research example.\n`;
+    const url=URL.createObjectURL(new Blob([body],{type:'text/plain;charset=utf-8'})),a=document.createElement('a');a.href=url;a.download='wordshift-abstract.txt';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);notify(draft?'Exported the current preview.':'Exported your current draft.');
+  };
+  $('total-range').addEventListener('pointerdown',startGesture);
+  $('total-range').oninput=()=>{startGesture();allocationUpdate(s=>W.setBudget(s,Number($('total-range').value)));};$('total-range').onchange=finishGesture;
+  const commitTotal=()=>{if($('total-number').value===''){render();return;}if(Number($('total-number').value)===state.budget)return;remember();allocationUpdate(s=>W.setBudget(s,Number($('total-number').value)));};
+  $('total-number').onchange=commitTotal;$('total-number').onblur=commitTotal;$('total-number').onkeydown=e=>{if(e.key==='Enter')$('total-number').blur();};
+  document.querySelectorAll('[data-mode]').forEach(b=>b.onclick=()=>{remember();state.mode=b.dataset.mode;syncConfig();render();});
+  buildControls();render();
+})();
+</script>
+</body>
+</html>

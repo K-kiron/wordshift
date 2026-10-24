@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="A hands-on writing prototype. Shape a shared word budget, choose content tradeoffs, and bring omitted ideas back.">
+  <title>WordShift — Make room for what matters</title>
+  <link rel="stylesheet" href="style.css">
+  <script src="presets.js" defer></script>
+  <script src="model.js" defer></script>
+  <script src="diff.js" defer></script>
+  <script src="review.js" defer></script>
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="#main" aria-label="WordShift home"><span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i><i></i></span>WordShift<span class="prototype">Interaction lab</span></a>
+    <div class="top-actions"><span class="local-note"><i></i>Local session</span><button id="undo" class="quiet" disabled>↶ Undo</button><button id="reset" class="quiet">Reset demo</button><button id="export" class="outline">Export text <span aria-hidden="true">↗</span></button></div>
+  </header>
+  <main id="main">
+    <div class="intro"><div><h1>Make room for what matters.</h1><p>Shape the length. Choose the tradeoffs. Keep the ideas you need.</p></div><button id="help" class="quiet help-button">How to play <span aria-hidden="true">?</span></button></div>
+    <section class="budget-panel" aria-labelledby="budget-heading">
+      <div class="budget-head"><div><h2 id="budget-heading">Your word budget</h2><p>Drag the total, a section slider, or the boundaries below.</p></div><div class="mode-control" role="group" aria-label="Allocation mode"><button data-mode="fixed" aria-pressed="true">Redistribute</button><button data-mode="free" aria-pressed="false">Free growth</button></div></div>
+      <div class="total-row"><div class="total-value"><label for="total-number">Total limit</label><div><input id="total-number" type="number" min="50" max="2000" value="300" aria-label="Total word limit"><span>words</span></div></div><div class="total-slider"><input id="total-range" type="range" min="50" max="2000" value="300" aria-label="Total word limit slider"><div class="range-labels"><span>50 words</span><span>2,000 words</span></div></div><div class="usage"><span id="usage-number">0 / 300</span><span id="usage-status">words in your draft</span><span id="accepted-count"></span></div></div>
+      <div id="allocation-bar" class="allocation-bar" aria-label="Word allocation"></div>
+      <div id="section-controls" class="section-controls"></div>
+      <div id="resize-preview" class="resize-preview" hidden><div class="resize-preview-head"><strong>Before &amp; after</strong><span id="resize-delta" role="status" aria-live="polite"></span><span id="resize-change-count" class="diff-stats"></span><span class="resize-legend"><ins class="diff-added">Added</ins> · <del class="diff-removed">Removed</del></span></div><div id="resize-tabs" class="resize-tabs" role="tablist" aria-label="Section rewrite previews"></div><div id="resize-text" class="resize-text" role="tabpanel" tabindex="0"></div><p id="resize-note" class="resize-note"></p></div>
+      <div class="budget-foot"><span id="mode-hint">Total stays fixed. Unlocked sections share the adjustment.</span><span>Text follows every drag · Complete preset sentences</span></div>
+    </section>
+    <div class="workspace">
+      <section class="document-panel" aria-labelledby="document-title">
+        <div class="document-toolbar"><div><span class="document-kind">Research abstract</span><h2 id="document-title">A better place to study</h2></div><div class="document-status"><label class="diff-toggle"><input id="show-changes" type="checkbox" checked> Show changes</label><span id="draft-badge" class="state-badge">Current draft</span></div></div>
+        <div class="document-caption"><span>Campus Study Map</span><span>Fictional study · sample text</span></div>
+        <div id="document"></div>
+        <div class="document-footer"><span id="document-count"></span><span>English · whitespace-based word count</span></div>
+      </section>
+      <aside class="trade-panel" aria-label="Content tradeoff workspace">
+        <div class="trade-heading"><span class="workspace-icon" aria-hidden="true">⇄</span><div><h2>The exchange desk</h2><p>More detail here. A little less there.</p></div></div>
+        <section class="desk-section" aria-labelledby="library-heading"><div class="desk-title"><h3 id="library-heading">Bring an idea in</h3><span>Drag or click</span></div><div id="library"></div><button id="custom" class="add-custom">+ Write your own idea</button></section>
+        <section id="exchange" class="exchange" aria-labelledby="exchange-heading" hidden><div class="desk-title"><h3 id="exchange-heading">Review each change</h3><span id="net-change"></span></div><div id="change-summary"></div><div id="change-review" class="change-review" role="region" aria-label="Pending change decisions" tabindex="0"></div><details class="more-cuts"><summary>Other ways to make room</summary><div id="cuts"></div></details><div id="exchange-balance" class="exchange-balance"></div><div class="exchange-actions"><button id="apply" class="primary">Accept all remaining</button><button id="cancel" class="quiet">Reject all remaining</button></div></section>
+        <section class="desk-section shelf" aria-labelledby="shelf-heading"><div class="desk-title"><h3 id="shelf-heading">On the shelf</h3><span id="shelf-number">0 ideas</span></div><p class="section-description">Bring an idea back without undoing your other edits.</p><div id="shelf"></div></section>
+        <div class="lab-note"><span aria-hidden="true">✳</span><p>A playground for editing decisions.<br>Prepared rewrites, real word counts.<br>No model calls or uploads.</p></div>
+      </aside>
+    </div>
+    <footer class="page-footer"><span>WordShift <span class="footer-dot">/</span> An experiment in content tradeoffs</span><span>Nothing leaves this browser.</span></footer>
+  </main>
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+  <dialog id="edit-dialog"><form id="edit-form"><div class="dialog-head"><h2 id="edit-title">Edit content</h2><button type="button" id="close-edit" class="icon-button" aria-label="Close editor">×</button></div><label for="idea-label" id="idea-label-label">Idea title</label><input id="idea-label" type="text" maxlength="90"><label for="idea-section">Section</label><select id="idea-section"><option value="background">Background</option><option value="methods">Methods</option><option value="results">Results</option><option value="conclusion">Conclusion</option></select><label for="edit-text">Your text</label><textarea id="edit-text" rows="8" placeholder="Write the idea you want to include…"></textarea><div class="dialog-foot"><span id="edit-count">0 words</span><button type="submit" class="primary">Preview change</button></div><p class="dialog-note">An empty edit removes the text. Review individual fragments or accept all remaining to keep your changes.</p></form></dialog>
+  <dialog id="help-dialog"><div class="dialog-head"><h2>Keep the changes you want.</h2><button id="close-help" class="icon-button" aria-label="Close help">×</button></div><ol><li><strong>Shape the text.</strong> Drag a total, section slider, or boundary to preview longer or shorter text. Redistribute keeps a shared budget; Free growth lets it change.</li><li><strong>Review one fragment.</strong> Select any green addition or struck-through deletion, or use the review cards. Accept an addition to keep it, or Reject to remove it. Accept a deletion to remove the old words, or Reject to put those words back.</li><li><strong>Keep unrelated decisions.</strong> Accepting method detail does not require accepting a background deletion. Both Working and Accepted counts update immediately. Restoring words may put you over the limit; make room elsewhere or increase the budget.</li></ol><p>Reviewed blocks keep their exact wording during later automatic resizing. Use Edit to revise them directly. Reject all remaining discards only pending edits. Undo restores the last decision; accepted edits otherwise remain. Accept all remaining is available when the working text fits the budget.</p><p>The comparison shows accepted text beside the working preview. Struck-through words are excluded from working counts and exports. Presets change in complete sentences. Protected and manually edited blocks keep their exact wording. Select markers with a click or Enter; use arrow keys on sliders and boundaries.</p></dialog>
+</body>
+</html>

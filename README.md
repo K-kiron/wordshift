@@ -1,0 +1,66 @@
+# WordShift
+
+A browser prototype for editing within a shared word budget. Resize sections, compare proposed changes, and accept or reject individual additions and deletions while keeping the content you have already chosen.
+
+WordShift uses prepared English sentences and fictional campus study data. It demonstrates editing interactions; it does not generate new prose.
+
+## Open the prototype
+
+Open [`dist/WordShift.html`](dist/WordShift.html) in a modern browser. This self-contained file needs no installation, server, account, or network connection.
+
+To serve the source version locally instead, run:
+
+```sh
+python -m http.server 8765 --bind 127.0.0.1 --directory dist
+```
+
+Then open <http://127.0.0.1:8765/>.
+
+## Try an editing decision
+
+1. Increase the Methods allocation. In **Redistribute** mode, other unlocked sections give up space; **Free growth** lets the total follow individual sections. Drag a slider or allocation boundary, or type a requested length.
+2. Inspect the tracked changes in the document and the **Before & after** panel. Accept one Methods addition, then reject one Background deletion. Each action affects only that contiguous changed fragment and updates the counts immediately.
+3. Compare **Working preview**, which includes unresolved proposals, with **Accepted**, which reflects decisions already committed to the baseline. Restoring deleted words can put the preview over its limit. Make room elsewhere or raise the limit.
+4. Review the remaining fragments individually, or use **Accept all remaining** when the preview fits the budget. **Reject all remaining** discards unresolved changes while preserving individual acceptances. Turn off **Show changes** to read a clean preview.
+
+Before & after compares against the accepted baseline. A fragment decision keeps its affected content block fixed during later automatic resizing, so a later drag cannot silently replace that decision. Use **Edit** to revise the block directly, or **Reset demo** to start over. **Undo** restores the previous decision or proposal.
+
+You can also add an idea, choose reductions at the exchange desk, restore shelved content, protect a block, and export the working text. Removed text shown for review is excluded from the working word count and export.
+
+## Behavior and limits
+
+- Prepared rewrites use complete sentences within each block's available range. Actual counts can differ from requested allocations; the interface reports those limits. Text is never padded or cut mid-sentence.
+- Allocation locks preserve a section's allocation and text. Content protection and direct edits preserve exact wording. Shelved ideas return only when restored.
+- Word counts include whitespace-separated tokens containing an English letter or digit. Headings are excluded.
+- Word comparisons retain original text. Very large replacement spans use a coarser comparison to keep resizing responsive.
+- The session stays in browser memory. There are no service calls, uploads, or persistent storage. Refreshing or closing the page loses the session; export text to keep a copy.
+
+## Develop and verify
+
+Node.js 18 or newer is sufficient. There are no package dependencies or installation steps.
+
+```sh
+node model.test.cjs
+node diff.test.cjs
+node review.test.cjs
+node app.test.cjs
+node build.cjs
+```
+
+The build combines the source files into the tracked, self-contained `dist/WordShift.html`. Rebuild it after changing the source.
+
+| File | Purpose |
+| --- | --- |
+| `dist/index.html` | Source page and controls |
+| `dist/style.css` | Layout, styling, and responsive presentation |
+| `dist/presets.js` | Fictional study content and prepared sentence variants |
+| `dist/model.js` | Word counting, allocations, and content state |
+| `dist/diff.js` | Word comparisons and changed fragments |
+| `dist/review.js` | Individual review decisions and accepted baseline |
+| `dist/app.js` | Browser interactions and rendering |
+| `build.cjs` | Standalone file assembly |
+| `*.test.cjs` | Dependency-free behavior checks |
+
+## License
+
+[MIT](LICENSE). Copyright 2026 Wenhao XU.

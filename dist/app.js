@@ -2,7 +2,7 @@
   'use strict';
   const W = WordShift, $ = id => document.getElementById(id);
   const colors = ['#d9e7ff', '#cce8d7', '#f5dfb8', '#e4ddf1'];
-  let state = W.initial(), draft = null, history = [], gesture = null, editorId = null, liveSection = null, selectedChange = null;
+  let state = W.initial(), draft = null, history = [], gesture = null, editorId = null, liveSection = null, selectedChange = null, reviewSection = 'all';
   state.budget = W.counts(state).total;
   W.sections.forEach(s => state.targets[s.id] = W.counts(state)[s.id]);
   state.protected = {};
@@ -12,15 +12,31 @@
   const sectionName = id => W.sections.find(s => s.id === id).name;
   const escape = value => String(value).replace(/[&<>"']/g, c => ({'&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;'}[c]));
   const current = () => draft || state;
-  const marked = (parts,blockId) => parts.map((part,index) => part.type==='equal'?escape(part.text):`<button type="button" class="inline-review" data-select-block="${blockId}" data-select-part="${index}" aria-label="Review ${part.type==='insert'?'addition':'deletion'} in ${sectionName(W.blocks.find(b=>b.id===blockId).section)}: ${escape(part.text.trim().slice(0,90))}"><${part.type==='insert'?'ins':'del'} class="${part.type==='insert'?'diff-added':'diff-removed'}">${escape(part.text)}</${part.type==='insert'?'ins':'del'}></button>`).join('');
+  const marked = (parts,blockId) => parts.map((part,index) => part.type==='equal'?escape(part.text):`<button type="button" class="inline-review" data-select-block="${blockId}" data-select-part="${index}" aria-pressed="${selectedChange?.id===blockId&&selectedChange.index===index}" aria-label="Review ${part.type==='insert'?'addition':'deletion'} in ${sectionName(W.blocks.find(b=>b.id===blockId).section)}: ${escape(part.text.trim().slice(0,90))}"><${part.type==='insert'?'ins':'del'} class="${part.type==='insert'?'diff-added':'diff-removed'}">${escape(part.text)}</${part.type==='insert'?'ins':'del'}></button>`).join('');
   const compared = (before, after, blockId) => $('show-changes').checked ? marked(WordShiftDiff.diff(before,after),blockId) : escape(after);
-  const remember = () => { history.push({state:W.clone(state), draft:draft && W.clone(draft)}); if(history.length > 50) history.shift(); };
+  const snapshot = () => ({state:W.clone(state),draft:draft&&W.clone(draft),reviewSection,liveSection,selectedChange:selectedChange&&{...selectedChange}});
+  const remember = () => { history.push(snapshot()); if(history.length > 50) history.shift(); };
   function notify(message) { $('toast').textContent=message; $('toast').classList.add('show'); clearTimeout(notify.timer); notify.timer=setTimeout(()=>$('toast').classList.remove('show'),3200); }
   function syncConfig() { if(draft) for(const key of ['budget','mode','targets','locks','protected','reviewed']) draft[key]=W.clone(state[key]); }
   function changedBlocks() { return W.blocks.filter(b => W.text(state,b.id) !== W.text(current(),b.id) || W.active(state,b.id) !== W.active(current(),b.id)); }
   function cleanDraft() { if(draft && !changedBlocks().length) draft=null; }
   function pendingChanges() {
     return draft ? W.blocks.flatMap(block=>WordShiftReview.changes(W.text(state,block.id),W.text(draft,block.id)).map(change=>({...change,block}))) : [];
+  }
+  const inReviewSection = change => reviewSection==='all' || change.block.section===reviewSection;
+  const isSelected = change => selectedChange?.id===change.block.id && selectedChange.index===change.index;
+  const reviewableChanges = () => pendingChanges().filter(change=>inReviewSection(change)&&!current().protected[change.block.id]);
+  function selectChange(change) { selectedChange=change?{id:change.block.id,index:change.index}:null; }
+  function focusReview() {
+    const card=selectedChange&&$('change-review').querySelector(`[data-review-id="${selectedChange.id}"][data-review-index="${selectedChange.index}"]`);
+    const button=card?.querySelector('[data-decision="accept"]');
+    if(button && !button.disabled) { button.focus({preventScroll:true});card.scrollIntoView({block:'nearest'}); }
+    else (draft?$('review-section'):$('undo')).focus({preventScroll:true});
+  }
+  function moveReview(step) {
+    const available=reviewableChanges(), index=available.findIndex(isSelected), next=available[index+step];
+    if(!next)return;
+    selectChange(next);liveSection=next.block.section;render();focusReview();
   }
   function writeReviewedText(target,id,text,omitted) {
     target.versions[id]=text?'full':'off';
@@ -32,13 +48,16 @@
   function decideChange(id,index,decision,snapshot) {
     if(W.text(state,id)!==snapshot.before || W.text(current(),id)!==snapshot.after)return notify('The preview changed. Select this fragment again.');
     if(current().protected[id])return notify('Unprotect this idea before reviewing it.');
+    const available=reviewableChanges(), position=available.findIndex(change=>change.block.id===id&&change.index===index);
+    const neighbor=available[position+1] || available[position-1];
     const result=WordShiftReview.decide(snapshot.before,snapshot.after,index,decision);
-    remember();const next=W.clone(current());
+    selectedChange={id,index};remember();const next=W.clone(current());
     writeReviewedText(state,id,result.before,snapshot.before||snapshot.after);
     writeReviewedText(next,id,result.after,snapshot.after||snapshot.before);
-    draft=next;selectedChange=null;cleanDraft();render();
-    const nextButton=$('change-review').querySelector('[data-decision="accept"]');
-    (nextButton||$('undo')).focus({preventScroll:true});
+    draft=next;cleanDraft();
+    const remaining=reviewableChanges();
+    selectChange(remaining.find(change=>neighbor&&change.block.id===neighbor.block.id&&change.type===neighbor.type&&change.text===neighbor.text) || remaining[Math.min(Math.max(position,0),remaining.length-1)]);
+    render();focusReview();
     notify(decision==='accept'?'Change accepted. Other edits remain available.':'Change rejected. Your accepted edits are kept.');
   }
   function bindReviewControls() {
@@ -46,9 +65,8 @@
       const id=button.dataset.selectBlock,index=Number(button.dataset.selectPart),snapshot={before:W.text(state,id),after:W.text(current(),id)};
       button.onclick=()=>{
         if(W.text(state,id)!==snapshot.before || W.text(current(),id)!==snapshot.after)return notify('The preview changed. Select the fragment again.');
-        selectedChange={id,index};render();
-        const target=$('change-review').querySelector(`[data-review-id="${id}"][data-review-index="${index}"]`);
-        target?.querySelector('button')?.focus({preventScroll:true});target?.scrollIntoView({block:'nearest'});
+        reviewSection=W.blocks.find(block=>block.id===id).section;liveSection=reviewSection;
+        selectedChange={id,index};render();focusReview();
       };
     });
     document.querySelectorAll('[data-decision]').forEach(button=>{
@@ -61,13 +79,14 @@
     fn(state); syncConfig();
     draft=W.fit(current());
     liveSection=sectionId || 'background';
+    reviewSection=sectionId || 'all';
     cleanDraft(); render();
   }
-  function startGesture() { if(!gesture) gesture={state:W.clone(state),draft:draft && W.clone(draft)}; }
+  function startGesture() { if(!gesture) gesture=snapshot(); }
   function finishGesture() { if(gesture && (JSON.stringify(gesture.state)!==JSON.stringify(state) || JSON.stringify(gesture.draft)!==JSON.stringify(draft))) history.push(gesture); gesture=null; $('undo').disabled=!history.length; }
   function stageVersion(id,version) {
     if(current().protected[id]) return notify('Unprotect this idea before changing it.');
-    remember(); liveSection=null;selectedChange=null; draft ||= W.clone(state); draft.versions[id]=version; cleanDraft(); render();
+    remember(); reviewSection=W.blocks.find(block=>block.id===id).section;liveSection=reviewSection;selectedChange=null; draft ||= W.clone(state); draft.versions[id]=version; cleanDraft(); render();
   }
   function addIdea(id, destination) {
     const block=W.blocks.find(b=>b.id===id);
@@ -169,10 +188,18 @@
     document.querySelectorAll('[data-drag]').forEach(card=>card.ondragstart=event=>{event.dataTransfer.setData('text/plain',card.dataset.drag);event.dataTransfer.effectAllowed='copy';});
     document.querySelectorAll('[data-add]').forEach(b=>b.onclick=()=>addIdea(b.dataset.add));
     $('exchange').hidden=!draft;
-    if(!draft) return;
+    if(!draft) { $('change-review').innerHTML='';return; }
     const net=counts.total-before.total;$('net-change').textContent=`${net>=0?'+':''}${net} words`;
     $('change-summary').innerHTML=`<p class="review-intro">${pending.length} pending fragments across ${changed.length} blocks. Select a marked phrase or decide below. Accepted text: <strong>${before.total} words</strong>.</p>`;
-    $('change-review').innerHTML=pending.map(change=>{const {block,index,type,text}=change,addition=type==='insert',selected=selectedChange?.id===block.id&&selectedChange.index===index,locked=!!shown.protected[block.id];return `<article class="review-card ${selected?'selected':''}" data-review-id="${block.id}" data-review-index="${index}"><div class="review-card-head"><strong>${addition?'Addition':'Deletion'} <span>${addition?'+':'−'}${W.count(text)}w</span></strong><span>${sectionName(block.section)}</span></div><p class="review-block-label">${escape(block.label)}</p><p class="review-fragment-text"><${addition?'ins':'del'} class="${addition?'diff-added':'diff-removed'}">${escape(text)}</${addition?'ins':'del'}></p><div class="review-actions"><button data-decision="accept" data-block="${block.id}" data-part="${index}" aria-label="Accept ${addition?'addition':'deletion'} in ${sectionName(block.section)}: ${escape(text.trim().slice(0,90))}" ${locked?'disabled':''}>Accept</button><button data-decision="reject" data-block="${block.id}" data-part="${index}" aria-label="Reject ${addition?'addition':'deletion'} in ${sectionName(block.section)}: ${escape(text.trim().slice(0,90))}" ${locked?'disabled':''}>Reject</button></div></article>`;}).join('');
+    const scoped=pending.filter(inReviewSection), available=scoped.filter(change=>!shown.protected[change.block.id]), position=available.findIndex(isSelected);
+    $('review-section').innerHTML=`<option value="all">All sections (${pending.length})</option>`+W.sections.map(section=>`<option value="${section.id}">${section.name} (${pending.filter(change=>change.block.section===section.id).length})</option>`).join('');
+    $('review-section').value=reviewSection;
+    $('review-position').textContent=position>=0?`${position+1} of ${available.length} available changes`:available.length?'Protected fragment selected':scoped.length?'Unprotect a block to review its changes.':'Section reviewed. Choose another section.';
+    $('review-prev').disabled=position<=0;
+    $('review-next').disabled=position>=available.length-1 || !available.length;
+    const scroll=$('change-review').scrollTop;
+    $('change-review').innerHTML=scoped.map(change=>{const {block,index,type,text}=change,addition=type==='insert',selected=isSelected(change),locked=!!shown.protected[block.id];return `<article class="review-card ${selected?'selected':''}" data-review-id="${block.id}" data-review-index="${index}"><div class="review-card-head"><strong>${addition?'Addition':'Deletion'} <span>${addition?'+':'−'}${W.count(text)}w</span></strong><span>${sectionName(block.section)}</span></div><p class="review-block-label">${escape(block.label)}${locked?' · Protected':''}</p><p class="review-fragment-text"><${addition?'ins':'del'} class="${addition?'diff-added':'diff-removed'}">${escape(text)}</${addition?'ins':'del'}></p><div class="review-actions"><button data-decision="accept" data-block="${block.id}" data-part="${index}" aria-label="Accept ${addition?'addition':'deletion'} in ${sectionName(block.section)}: ${escape(text.trim().slice(0,90))}" ${locked?'disabled':''}>Accept</button><button data-decision="reject" data-block="${block.id}" data-part="${index}" aria-label="Reject ${addition?'addition':'deletion'} in ${sectionName(block.section)}: ${escape(text.trim().slice(0,90))}" ${locked?'disabled':''}>Reject</button></div></article>`;}).join('') || '<p class="review-empty">No pending changes in this section. Other sections may still need a decision.</p>';
+    $('change-review').scrollTop=scroll;
     const candidates=W.blocks.filter(b=>state.versions[b.id]!=='off' && !shown.protected[b.id] && !Object.hasOwn(shown.edits,b.id) && W.count(b.short)<W.count(W.text(state,b.id)));
     $('cuts').innerHTML=candidates.map(b=>{
       const shelfOption=b.id==='background-example', next=shelfOption?'off':'short', saving=W.count(W.text(state,b.id))-(shelfOption?0:W.count(b.short)), checked=shown.versions[b.id]===next;
@@ -192,7 +219,7 @@
     $('resize-delta').textContent=`${before.total} → ${counts.total} words in the document`;
     $('resize-tabs').innerHTML=W.sections.map(s=>{const delta=counts[s.id]-before[s.id];return `<button id="resize-tab-${s.id}" role="tab" tabindex="${selected===s.id?0:-1}" aria-selected="${selected===s.id}" aria-controls="resize-text" data-resize-section="${s.id}">${s.name}<span>${counts[s.id]} words <em>${delta===0?'':`(${delta>0?'+':''}${delta})`}</em></span></button>`;}).join('');
     $('resize-tabs').querySelectorAll('[data-resize-section]').forEach(button=>{
-      const select=id=>{liveSection=id;renderResize();bindReviewControls();$(`resize-tab-${id}`).focus();};
+      const select=id=>{liveSection=id;reviewSection=id;selectedChange=null;render();$(`resize-tab-${id}`).focus();};
       button.onclick=()=>select(button.dataset.resizeSection);
       button.onkeydown=event=>{
         if(!['ArrowLeft','ArrowRight','Home','End'].includes(event.key))return;
@@ -212,7 +239,11 @@
     const limit=state.locks[selected]?'This section is locked.':requested>range.max?`Most detailed preset: ${range.max} words.`:counts[selected]>requested?'Minimum or protected text exceeds this request.':'';
     $('resize-note').textContent=`Select a marked phrase to accept or reject it. Reviewed blocks stay fixed during resizing. Deletions are excluded from working counts and exports. ${limit}`;
   }
-  function render() {renderNumbers();renderDocument();renderDesk();renderResize();bindReviewControls();}
+  function render() {
+    const scoped=pendingChanges().filter(inReviewSection);
+    if(!scoped.some(isSelected))selectChange(scoped.find(change=>!current().protected[change.block.id])||scoped[0]);
+    renderNumbers();renderDocument();renderDesk();renderResize();bindReviewControls();
+  }
   function openEditor(id) {
     editorId=id;const block=id && W.blocks.find(b=>b.id===id);
     if(block && current().protected[id]) return notify('Unprotect this idea before editing it.');
@@ -228,18 +259,21 @@
     if(!editorId && !text) return notify('Write an idea before adding it.');
     remember();liveSection=null;selectedChange=null;draft ||= W.clone(state);
     if(!editorId){editorId=`custom-${Date.now()}`;W.blocks.push({id:editorId,section:$('idea-section').value,label:$('idea-label').value.trim()||'Your idea',initial:false,full:text,short:text});state.versions[editorId]='off';draft.versions[editorId]='full';}
+    reviewSection=W.blocks.find(block=>block.id===editorId).section;liveSection=reviewSection;
     draft.edits[editorId]=text;cleanDraft();$('edit-dialog').close();render();
   };
   $('close-edit').onclick=()=>$('edit-dialog').close();$('custom').onclick=()=>openEditor(null);
   $('show-changes').onchange=render;
+  $('review-section').onchange=()=>{reviewSection=$('review-section').value;selectedChange=null;if(reviewSection!=='all')liveSection=reviewSection;render();};
+  $('review-prev').onclick=()=>moveReview(-1);$('review-next').onclick=()=>moveReview(1);
   $('help').onclick=()=>$('help-dialog').showModal();$('close-help').onclick=()=>$('help-dialog').close();
   $('apply').onclick=()=>{
     if(!draft || W.counts(draft).total>state.budget) return;
     remember();liveSection=null;selectedChange=null;state=W.clone(draft);draft=null;W.blocks.forEach(b=>{if(W.active(state,b.id))state.seen[b.id]=true;});render();notify('Remaining changes accepted.');
   };
   $('cancel').onclick=()=>{remember();liveSection=null;selectedChange=null;draft=null;render();notify('Pending changes rejected. Accepted edits kept.');};
-  $('undo').onclick=()=>{const previous=history.pop();if(!previous)return;liveSection=null;selectedChange=null;state=previous.state;draft=previous.draft;render();notify('Restored the previous editing state.');};
-  $('reset').onclick=()=>{remember();liveSection=null;selectedChange=null;state=W.clone(resetState);draft=null;render();notify('Demo reset. Use Undo to bring your session back.');};
+  $('undo').onclick=()=>{const previous=history.pop();if(!previous)return;liveSection=previous.liveSection;selectedChange=previous.selectedChange;reviewSection=previous.reviewSection;state=previous.state;draft=previous.draft;render();notify('Restored the previous editing state.');};
+  $('reset').onclick=()=>{remember();liveSection=null;selectedChange=null;reviewSection='all';state=W.clone(resetState);draft=null;render();notify('Demo reset. Use Undo to bring your session back.');};
   $('export').onclick=()=>{
     const shown=current(); const body=`A better place to study\n${draft?`Working preview — ${pendingChanges().length} pending changes\n`:''}\n`+W.sections.map(s=>`${s.name}\n${W.blocks.filter(b=>b.section===s.id).map(b=>W.text(shown,b.id)).filter(Boolean).join('\n\n')}`).join('\n\n')+`\n\n${W.counts(shown).total} words · Limit ${shown.budget}\nFictional research example.\n`;
     const url=URL.createObjectURL(new Blob([body],{type:'text/plain;charset=utf-8'})),a=document.createElement('a');a.href=url;a.download='wordshift-abstract.txt';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);notify(draft?'Exported the current preview.':'Exported your current draft.');

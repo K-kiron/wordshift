@@ -15,7 +15,9 @@
 .resize-preview{margin-top:20px;padding:15px 17px;background:#f2f6ed;border-radius:8px}.resize-preview-head{display:flex;align-items:center;gap:12px;font-size:12px}.resize-preview-head>strong{font-size:13px}.resize-preview-head>span{color:var(--muted);font-variant-numeric:tabular-nums}.resize-legend{margin-left:auto;font-size:10px}.resize-tabs{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px;margin:12px 0}.resize-tabs button{border-radius:5px;padding:7px 10px;text-align:left;font-size:11px;font-weight:600}.resize-tabs button[aria-selected=true]{background:var(--ink);color:white}.resize-tabs button>span{display:block;font-size:10px;font-weight:400;margin-top:2px}.resize-tabs em{font-style:normal}.resize-text{max-height:150px;overflow-y:auto;scrollbar-gutter:stable;font:15px/1.65 Georgia,'Times New Roman',serif;padding:0 10px 0 2px}.resize-text p{margin-bottom:9px}.resize-text p:last-child{margin-bottom:0}.resize-text .grew{background:#e0efd9}.resize-text .shrank{background:#fff0cc}.resize-note{font-size:10px;color:var(--muted);margin-top:11px}.control-meta{min-height:15px}.block-tools{row-gap:5px}@media(max-width:600px){.resize-preview{padding:13px 12px}.resize-preview-head{flex-wrap:wrap;gap:3px 10px}.resize-legend{flex-basis:100%;margin-left:0}.resize-tabs{grid-template-columns:repeat(2,minmax(0,1fr));gap:4px}.resize-text{max-height:165px;font-size:14px}.resize-tabs button{padding:6px 8px}}
 .resize-preview-head{flex-wrap:wrap;gap:7px 12px}.resize-preview-head .diff-stats{font-size:11px;color:var(--ink)}.resize-text{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px;max-height:none;overflow:visible;padding:0;scrollbar-gutter:auto}.comparison-column{min-width:0}.comparison-column h4{font:600 12px/1.4 var(--font);display:flex;align-items:baseline;gap:5px;margin:0 0 8px}.comparison-column h4 span{margin-left:auto;font-weight:400;font-size:10px;color:var(--muted)}.comparison-column h4 small{font-size:10px;font-weight:400;color:var(--muted)}.comparison-copy{max-height:220px;overflow-y:auto;scrollbar-gutter:stable;padding:2px 9px 2px 1px}.comparison-copy:focus-visible{outline:2px solid #267eac;outline-offset:3px}.comparison-copy p,.block p{white-space:pre-wrap;overflow-wrap:anywhere}.comparison-empty{font:12px/1.6 var(--font);color:var(--muted);font-style:italic}.diff-added{background:#dcefd5;color:#24582c;text-decoration:none;box-decoration-break:clone;-webkit-box-decoration-break:clone}.diff-removed{background:#f6e3df;color:#8e3932;text-decoration:line-through;text-decoration-thickness:1.5px;box-decoration-break:clone;-webkit-box-decoration-break:clone}.resize-legend ins,.resize-legend del{padding:2px 4px;border-radius:2px}.block.added p,.block.shortened p{background:transparent;box-shadow:none}.removed-block .block-tools{opacity:.8}.document-toolbar{flex-wrap:wrap}.document-status{display:flex;flex-direction:column;align-items:flex-end;gap:8px;flex-shrink:0}.diff-toggle{display:flex;align-items:center;gap:5px;font-size:10px;color:var(--muted);white-space:nowrap;cursor:pointer}.diff-toggle input{width:13px;height:13px;margin:0}@media(max-width:600px){.resize-text{grid-template-columns:1fr;gap:16px}.comparison-before{max-height:115px}.comparison-after{max-height:185px}.comparison-column h4{margin-bottom:6px}.document-status{width:100%;flex-direction:row;justify-content:space-between;align-items:center}.document-status .state-badge{margin-top:0}.document-toolbar{gap:12px}}
 .diff-removed+.diff-added,.diff-added+.diff-removed{margin-left:.16em}
+.review-bulk-note{font-size:10px;color:var(--muted);margin:0 0 8px}
 .usage #accepted-count{font-size:10px;margin-top:3px;color:var(--muted)}.usage #accepted-count.accepted-over{color:var(--danger)}
+.review-toolbar{margin:0 0 12px}.review-toolbar label{display:block;font-size:11px;font-weight:600;margin-bottom:5px}.review-toolbar select{width:100%;font:12px var(--font);color:var(--ink);background:var(--paper);border:1px solid #bdceb3;border-radius:5px;padding:8px}.review-navigation{display:flex;gap:8px;margin-top:8px}.review-navigation button{flex:1;font-size:11px;border:1px solid #c4d3bb;border-radius:5px;padding:7px}.review-toolbar p{font-size:10px;line-height:1.5;color:var(--muted);margin-top:7px;min-height:15px}.review-empty{font-size:12px;line-height:1.6;color:var(--muted);padding:10px 0}.inline-review[aria-pressed=true]{outline:1px solid var(--accent);outline-offset:2px}
 .inline-review{display:inline;padding:0;margin:0;border:0;border-radius:2px;background:transparent;font:inherit;line-height:inherit;letter-spacing:inherit;text-align:inherit;color:inherit;white-space:pre-wrap;overflow-wrap:anywhere;vertical-align:baseline;cursor:pointer}.inline-review:hover{background:transparent;outline:1px dashed currentColor;outline-offset:2px}.inline-review:active{transform:none}.inline-review:focus-visible{outline:2px solid #267eac;outline-offset:3px}.inline-review+.inline-review{margin-left:.16em}
 .review-intro{font-size:11px;line-height:1.6;margin-bottom:12px;color:var(--muted)}.change-review{max-height:365px;overflow-y:auto;scrollbar-gutter:stable;padding:2px 5px 2px 1px}.change-review:focus-visible{outline:2px solid #267eac;outline-offset:3px}.review-card{padding:12px;background:var(--paper);border:1px solid #d3dfca;border-radius:7px;margin-bottom:9px;overflow-wrap:anywhere}.review-card.selected{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent)}.review-card-head{display:flex;align-items:baseline;justify-content:space-between;gap:8px;font-size:11px}.review-card-head strong{font-weight:650}.review-card-head strong span{font-weight:400;padding-left:3px}.review-card-head>span{color:var(--muted);font-size:10px}.review-block-label{font-size:10px;color:var(--muted);margin:3px 0 7px}.review-fragment-text{font:14px/1.55 Georgia,'Times New Roman',serif;white-space:pre-wrap;max-height:110px;overflow-y:auto}.review-actions{display:flex;gap:8px;margin-top:10px}.review-actions button{flex:1;border:1px solid #c9d8bf;border-radius:5px;padding:6px;font-size:11px}.review-actions button:first-child{background:#e5efdc;color:#215c49}.more-cuts{margin-top:13px;font-size:11px}.more-cuts summary{cursor:pointer;padding:6px 0;color:var(--muted)}.exchange-actions{flex-direction:column;align-items:stretch}.exchange-actions button{font-size:11px;padding:8px}.exchange-actions .primary{font-size:11px}
 </style>
@@ -45,7 +47,7 @@
       <aside class="trade-panel" aria-label="Content tradeoff workspace">
         <div class="trade-heading"><span class="workspace-icon" aria-hidden="true">⇄</span><div><h2>The exchange desk</h2><p>More detail here. A little less there.</p></div></div>
         <section class="desk-section" aria-labelledby="library-heading"><div class="desk-title"><h3 id="library-heading">Bring an idea in</h3><span>Drag or click</span></div><div id="library"></div><button id="custom" class="add-custom">+ Write your own idea</button></section>
-        <section id="exchange" class="exchange" aria-labelledby="exchange-heading" hidden><div class="desk-title"><h3 id="exchange-heading">Review each change</h3><span id="net-change"></span></div><div id="change-summary"></div><div id="change-review" class="change-review" role="region" aria-label="Pending change decisions" tabindex="0"></div><details class="more-cuts"><summary>Other ways to make room</summary><div id="cuts"></div></details><div id="exchange-balance" class="exchange-balance"></div><div class="exchange-actions"><button id="apply" class="primary">Accept all remaining</button><button id="cancel" class="quiet">Reject all remaining</button></div></section>
+        <section id="exchange" class="exchange" aria-labelledby="exchange-heading" hidden><div class="desk-title"><h3 id="exchange-heading">Review each change</h3><span id="net-change"></span></div><div id="change-summary"></div><div class="review-toolbar"><label for="review-section">Review section</label><select id="review-section" aria-controls="change-review"></select><div class="review-navigation"><button id="review-prev" aria-label="Previous available change" aria-controls="change-review">← Previous</button><button id="review-next" aria-label="Next available change" aria-controls="change-review">Next →</button></div><p id="review-position" role="status" aria-live="polite"></p></div><div id="change-review" class="change-review" role="region" aria-label="Pending change decisions" tabindex="0"></div><details class="more-cuts"><summary>Other ways to make room</summary><div id="cuts"></div></details><div id="exchange-balance" class="exchange-balance"></div><p class="review-bulk-note">Bulk actions include every section.</p><div class="exchange-actions"><button id="apply" class="primary">Accept all remaining</button><button id="cancel" class="quiet">Reject all remaining</button></div></section>
         <section class="desk-section shelf" aria-labelledby="shelf-heading"><div class="desk-title"><h3 id="shelf-heading">On the shelf</h3><span id="shelf-number">0 ideas</span></div><p class="section-description">Bring an idea back without undoing your other edits.</p><div id="shelf"></div></section>
         <div class="lab-note"><span aria-hidden="true">✳</span><p>A playground for editing decisions.<br>Prepared rewrites, real word counts.<br>No model calls or uploads.</p></div>
       </aside>
@@ -511,7 +513,7 @@
   'use strict';
   const W = WordShift, $ = id => document.getElementById(id);
   const colors = ['#d9e7ff', '#cce8d7', '#f5dfb8', '#e4ddf1'];
-  let state = W.initial(), draft = null, history = [], gesture = null, editorId = null, liveSection = null, selectedChange = null;
+  let state = W.initial(), draft = null, history = [], gesture = null, editorId = null, liveSection = null, selectedChange = null, reviewSection = 'all';
   state.budget = W.counts(state).total;
   W.sections.forEach(s => state.targets[s.id] = W.counts(state)[s.id]);
   state.protected = {};
@@ -521,15 +523,31 @@
   const sectionName = id => W.sections.find(s => s.id === id).name;
   const escape = value => String(value).replace(/[&<>"']/g, c => ({'&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;'}[c]));
   const current = () => draft || state;
-  const marked = (parts,blockId) => parts.map((part,index) => part.type==='equal'?escape(part.text):`<button type="button" class="inline-review" data-select-block="${blockId}" data-select-part="${index}" aria-label="Review ${part.type==='insert'?'addition':'deletion'} in ${sectionName(W.blocks.find(b=>b.id===blockId).section)}: ${escape(part.text.trim().slice(0,90))}"><${part.type==='insert'?'ins':'del'} class="${part.type==='insert'?'diff-added':'diff-removed'}">${escape(part.text)}</${part.type==='insert'?'ins':'del'}></button>`).join('');
+  const marked = (parts,blockId) => parts.map((part,index) => part.type==='equal'?escape(part.text):`<button type="button" class="inline-review" data-select-block="${blockId}" data-select-part="${index}" aria-pressed="${selectedChange?.id===blockId&&selectedChange.index===index}" aria-label="Review ${part.type==='insert'?'addition':'deletion'} in ${sectionName(W.blocks.find(b=>b.id===blockId).section)}: ${escape(part.text.trim().slice(0,90))}"><${part.type==='insert'?'ins':'del'} class="${part.type==='insert'?'diff-added':'diff-removed'}">${escape(part.text)}</${part.type==='insert'?'ins':'del'}></button>`).join('');
   const compared = (before, after, blockId) => $('show-changes').checked ? marked(WordShiftDiff.diff(before,after),blockId) : escape(after);
-  const remember = () => { history.push({state:W.clone(state), draft:draft && W.clone(draft)}); if(history.length > 50) history.shift(); };
+  const snapshot = () => ({state:W.clone(state),draft:draft&&W.clone(draft),reviewSection,liveSection,selectedChange:selectedChange&&{...selectedChange}});
+  const remember = () => { history.push(snapshot()); if(history.length > 50) history.shift(); };
   function notify(message) { $('toast').textContent=message; $('toast').classList.add('show'); clearTimeout(notify.timer); notify.timer=setTimeout(()=>$('toast').classList.remove('show'),3200); }
   function syncConfig() { if(draft) for(const key of ['budget','mode','targets','locks','protected','reviewed']) draft[key]=W.clone(state[key]); }
   function changedBlocks() { return W.blocks.filter(b => W.text(state,b.id) !== W.text(current(),b.id) || W.active(state,b.id) !== W.active(current(),b.id)); }
   function cleanDraft() { if(draft && !changedBlocks().length) draft=null; }
   function pendingChanges() {
     return draft ? W.blocks.flatMap(block=>WordShiftReview.changes(W.text(state,block.id),W.text(draft,block.id)).map(change=>({...change,block}))) : [];
+  }
+  const inReviewSection = change => reviewSection==='all' || change.block.section===reviewSection;
+  const isSelected = change => selectedChange?.id===change.block.id && selectedChange.index===change.index;
+  const reviewableChanges = () => pendingChanges().filter(change=>inReviewSection(change)&&!current().protected[change.block.id]);
+  function selectChange(change) { selectedChange=change?{id:change.block.id,index:change.index}:null; }
+  function focusReview() {
+    const card=selectedChange&&$('change-review').querySelector(`[data-review-id="${selectedChange.id}"][data-review-index="${selectedChange.index}"]`);
+    const button=card?.querySelector('[data-decision="accept"]');
+    if(button && !button.disabled) { button.focus({preventScroll:true});card.scrollIntoView({block:'nearest'}); }
+    else (draft?$('review-section'):$('undo')).focus({preventScroll:true});
+  }
+  function moveReview(step) {
+    const available=reviewableChanges(), index=available.findIndex(isSelected), next=available[index+step];
+    if(!next)return;
+    selectChange(next);liveSection=next.block.section;render();focusReview();
   }
   function writeReviewedText(target,id,text,omitted) {
     target.versions[id]=text?'full':'off';
@@ -541,13 +559,16 @@
   function decideChange(id,index,decision,snapshot) {
     if(W.text(state,id)!==snapshot.before || W.text(current(),id)!==snapshot.after)return notify('The preview changed. Select this fragment again.');
     if(current().protected[id])return notify('Unprotect this idea before reviewing it.');
+    const available=reviewableChanges(), position=available.findIndex(change=>change.block.id===id&&change.index===index);
+    const neighbor=available[position+1] || available[position-1];
     const result=WordShiftReview.decide(snapshot.before,snapshot.after,index,decision);
-    remember();const next=W.clone(current());
+    selectedChange={id,index};remember();const next=W.clone(current());
     writeReviewedText(state,id,result.before,snapshot.before||snapshot.after);
     writeReviewedText(next,id,result.after,snapshot.after||snapshot.before);
-    draft=next;selectedChange=null;cleanDraft();render();
-    const nextButton=$('change-review').querySelector('[data-decision="accept"]');
-    (nextButton||$('undo')).focus({preventScroll:true});
+    draft=next;cleanDraft();
+    const remaining=reviewableChanges();
+    selectChange(remaining.find(change=>neighbor&&change.block.id===neighbor.block.id&&change.type===neighbor.type&&change.text===neighbor.text) || remaining[Math.min(Math.max(position,0),remaining.length-1)]);
+    render();focusReview();
     notify(decision==='accept'?'Change accepted. Other edits remain available.':'Change rejected. Your accepted edits are kept.');
   }
   function bindReviewControls() {
@@ -555,9 +576,8 @@
       const id=button.dataset.selectBlock,index=Number(button.dataset.selectPart),snapshot={before:W.text(state,id),after:W.text(current(),id)};
       button.onclick=()=>{
         if(W.text(state,id)!==snapshot.before || W.text(current(),id)!==snapshot.after)return notify('The preview changed. Select the fragment again.');
-        selectedChange={id,index};render();
-        const target=$('change-review').querySelector(`[data-review-id="${id}"][data-review-index="${index}"]`);
-        target?.querySelector('button')?.focus({preventScroll:true});target?.scrollIntoView({block:'nearest'});
+        reviewSection=W.blocks.find(block=>block.id===id).section;liveSection=reviewSection;
+        selectedChange={id,index};render();focusReview();
       };
     });
     document.querySelectorAll('[data-decision]').forEach(button=>{
@@ -570,13 +590,14 @@
     fn(state); syncConfig();
     draft=W.fit(current());
     liveSection=sectionId || 'background';
+    reviewSection=sectionId || 'all';
     cleanDraft(); render();
   }
-  function startGesture() { if(!gesture) gesture={state:W.clone(state),draft:draft && W.clone(draft)}; }
+  function startGesture() { if(!gesture) gesture=snapshot(); }
   function finishGesture() { if(gesture && (JSON.stringify(gesture.state)!==JSON.stringify(state) || JSON.stringify(gesture.draft)!==JSON.stringify(draft))) history.push(gesture); gesture=null; $('undo').disabled=!history.length; }
   function stageVersion(id,version) {
     if(current().protected[id]) return notify('Unprotect this idea before changing it.');
-    remember(); liveSection=null;selectedChange=null; draft ||= W.clone(state); draft.versions[id]=version; cleanDraft(); render();
+    remember(); reviewSection=W.blocks.find(block=>block.id===id).section;liveSection=reviewSection;selectedChange=null; draft ||= W.clone(state); draft.versions[id]=version; cleanDraft(); render();
   }
   function addIdea(id, destination) {
     const block=W.blocks.find(b=>b.id===id);
@@ -678,10 +699,18 @@
     document.querySelectorAll('[data-drag]').forEach(card=>card.ondragstart=event=>{event.dataTransfer.setData('text/plain',card.dataset.drag);event.dataTransfer.effectAllowed='copy';});
     document.querySelectorAll('[data-add]').forEach(b=>b.onclick=()=>addIdea(b.dataset.add));
     $('exchange').hidden=!draft;
-    if(!draft) return;
+    if(!draft) { $('change-review').innerHTML='';return; }
     const net=counts.total-before.total;$('net-change').textContent=`${net>=0?'+':''}${net} words`;
     $('change-summary').innerHTML=`<p class="review-intro">${pending.length} pending fragments across ${changed.length} blocks. Select a marked phrase or decide below. Accepted text: <strong>${before.total} words</strong>.</p>`;
-    $('change-review').innerHTML=pending.map(change=>{const {block,index,type,text}=change,addition=type==='insert',selected=selectedChange?.id===block.id&&selectedChange.index===index,locked=!!shown.protected[block.id];return `<article class="review-card ${selected?'selected':''}" data-review-id="${block.id}" data-review-index="${index}"><div class="review-card-head"><strong>${addition?'Addition':'Deletion'} <span>${addition?'+':'−'}${W.count(text)}w</span></strong><span>${sectionName(block.section)}</span></div><p class="review-block-label">${escape(block.label)}</p><p class="review-fragment-text"><${addition?'ins':'del'} class="${addition?'diff-added':'diff-removed'}">${escape(text)}</${addition?'ins':'del'}></p><div class="review-actions"><button data-decision="accept" data-block="${block.id}" data-part="${index}" aria-label="Accept ${addition?'addition':'deletion'} in ${sectionName(block.section)}: ${escape(text.trim().slice(0,90))}" ${locked?'disabled':''}>Accept</button><button data-decision="reject" data-block="${block.id}" data-part="${index}" aria-label="Reject ${addition?'addition':'deletion'} in ${sectionName(block.section)}: ${escape(text.trim().slice(0,90))}" ${locked?'disabled':''}>Reject</button></div></article>`;}).join('');
+    const scoped=pending.filter(inReviewSection), available=scoped.filter(change=>!shown.protected[change.block.id]), position=available.findIndex(isSelected);
+    $('review-section').innerHTML=`<option value="all">All sections (${pending.length})</option>`+W.sections.map(section=>`<option value="${section.id}">${section.name} (${pending.filter(change=>change.block.section===section.id).length})</option>`).join('');
+    $('review-section').value=reviewSection;
+    $('review-position').textContent=position>=0?`${position+1} of ${available.length} available changes`:available.length?'Protected fragment selected':scoped.length?'Unprotect a block to review its changes.':'Section reviewed. Choose another section.';
+    $('review-prev').disabled=position<=0;
+    $('review-next').disabled=position>=available.length-1 || !available.length;
+    const scroll=$('change-review').scrollTop;
+    $('change-review').innerHTML=scoped.map(change=>{const {block,index,type,text}=change,addition=type==='insert',selected=isSelected(change),locked=!!shown.protected[block.id];return `<article class="review-card ${selected?'selected':''}" data-review-id="${block.id}" data-review-index="${index}"><div class="review-card-head"><strong>${addition?'Addition':'Deletion'} <span>${addition?'+':'−'}${W.count(text)}w</span></strong><span>${sectionName(block.section)}</span></div><p class="review-block-label">${escape(block.label)}${locked?' · Protected':''}</p><p class="review-fragment-text"><${addition?'ins':'del'} class="${addition?'diff-added':'diff-removed'}">${escape(text)}</${addition?'ins':'del'}></p><div class="review-actions"><button data-decision="accept" data-block="${block.id}" data-part="${index}" aria-label="Accept ${addition?'addition':'deletion'} in ${sectionName(block.section)}: ${escape(text.trim().slice(0,90))}" ${locked?'disabled':''}>Accept</button><button data-decision="reject" data-block="${block.id}" data-part="${index}" aria-label="Reject ${addition?'addition':'deletion'} in ${sectionName(block.section)}: ${escape(text.trim().slice(0,90))}" ${locked?'disabled':''}>Reject</button></div></article>`;}).join('') || '<p class="review-empty">No pending changes in this section. Other sections may still need a decision.</p>';
+    $('change-review').scrollTop=scroll;
     const candidates=W.blocks.filter(b=>state.versions[b.id]!=='off' && !shown.protected[b.id] && !Object.hasOwn(shown.edits,b.id) && W.count(b.short)<W.count(W.text(state,b.id)));
     $('cuts').innerHTML=candidates.map(b=>{
       const shelfOption=b.id==='background-example', next=shelfOption?'off':'short', saving=W.count(W.text(state,b.id))-(shelfOption?0:W.count(b.short)), checked=shown.versions[b.id]===next;
@@ -701,7 +730,7 @@
     $('resize-delta').textContent=`${before.total} → ${counts.total} words in the document`;
     $('resize-tabs').innerHTML=W.sections.map(s=>{const delta=counts[s.id]-before[s.id];return `<button id="resize-tab-${s.id}" role="tab" tabindex="${selected===s.id?0:-1}" aria-selected="${selected===s.id}" aria-controls="resize-text" data-resize-section="${s.id}">${s.name}<span>${counts[s.id]} words <em>${delta===0?'':`(${delta>0?'+':''}${delta})`}</em></span></button>`;}).join('');
     $('resize-tabs').querySelectorAll('[data-resize-section]').forEach(button=>{
-      const select=id=>{liveSection=id;renderResize();bindReviewControls();$(`resize-tab-${id}`).focus();};
+      const select=id=>{liveSection=id;reviewSection=id;selectedChange=null;render();$(`resize-tab-${id}`).focus();};
       button.onclick=()=>select(button.dataset.resizeSection);
       button.onkeydown=event=>{
         if(!['ArrowLeft','ArrowRight','Home','End'].includes(event.key))return;
@@ -721,7 +750,11 @@
     const limit=state.locks[selected]?'This section is locked.':requested>range.max?`Most detailed preset: ${range.max} words.`:counts[selected]>requested?'Minimum or protected text exceeds this request.':'';
     $('resize-note').textContent=`Select a marked phrase to accept or reject it. Reviewed blocks stay fixed during resizing. Deletions are excluded from working counts and exports. ${limit}`;
   }
-  function render() {renderNumbers();renderDocument();renderDesk();renderResize();bindReviewControls();}
+  function render() {
+    const scoped=pendingChanges().filter(inReviewSection);
+    if(!scoped.some(isSelected))selectChange(scoped.find(change=>!current().protected[change.block.id])||scoped[0]);
+    renderNumbers();renderDocument();renderDesk();renderResize();bindReviewControls();
+  }
   function openEditor(id) {
     editorId=id;const block=id && W.blocks.find(b=>b.id===id);
     if(block && current().protected[id]) return notify('Unprotect this idea before editing it.');
@@ -737,18 +770,21 @@
     if(!editorId && !text) return notify('Write an idea before adding it.');
     remember();liveSection=null;selectedChange=null;draft ||= W.clone(state);
     if(!editorId){editorId=`custom-${Date.now()}`;W.blocks.push({id:editorId,section:$('idea-section').value,label:$('idea-label').value.trim()||'Your idea',initial:false,full:text,short:text});state.versions[editorId]='off';draft.versions[editorId]='full';}
+    reviewSection=W.blocks.find(block=>block.id===editorId).section;liveSection=reviewSection;
     draft.edits[editorId]=text;cleanDraft();$('edit-dialog').close();render();
   };
   $('close-edit').onclick=()=>$('edit-dialog').close();$('custom').onclick=()=>openEditor(null);
   $('show-changes').onchange=render;
+  $('review-section').onchange=()=>{reviewSection=$('review-section').value;selectedChange=null;if(reviewSection!=='all')liveSection=reviewSection;render();};
+  $('review-prev').onclick=()=>moveReview(-1);$('review-next').onclick=()=>moveReview(1);
   $('help').onclick=()=>$('help-dialog').showModal();$('close-help').onclick=()=>$('help-dialog').close();
   $('apply').onclick=()=>{
     if(!draft || W.counts(draft).total>state.budget) return;
     remember();liveSection=null;selectedChange=null;state=W.clone(draft);draft=null;W.blocks.forEach(b=>{if(W.active(state,b.id))state.seen[b.id]=true;});render();notify('Remaining changes accepted.');
   };
   $('cancel').onclick=()=>{remember();liveSection=null;selectedChange=null;draft=null;render();notify('Pending changes rejected. Accepted edits kept.');};
-  $('undo').onclick=()=>{const previous=history.pop();if(!previous)return;liveSection=null;selectedChange=null;state=previous.state;draft=previous.draft;render();notify('Restored the previous editing state.');};
-  $('reset').onclick=()=>{remember();liveSection=null;selectedChange=null;state=W.clone(resetState);draft=null;render();notify('Demo reset. Use Undo to bring your session back.');};
+  $('undo').onclick=()=>{const previous=history.pop();if(!previous)return;liveSection=previous.liveSection;selectedChange=previous.selectedChange;reviewSection=previous.reviewSection;state=previous.state;draft=previous.draft;render();notify('Restored the previous editing state.');};
+  $('reset').onclick=()=>{remember();liveSection=null;selectedChange=null;reviewSection='all';state=W.clone(resetState);draft=null;render();notify('Demo reset. Use Undo to bring your session back.');};
   $('export').onclick=()=>{
     const shown=current(); const body=`A better place to study\n${draft?`Working preview — ${pendingChanges().length} pending changes\n`:''}\n`+W.sections.map(s=>`${s.name}\n${W.blocks.filter(b=>b.section===s.id).map(b=>W.text(shown,b.id)).filter(Boolean).join('\n\n')}`).join('\n\n')+`\n\n${W.counts(shown).total} words · Limit ${shown.budget}\nFictional research example.\n`;
     const url=URL.createObjectURL(new Blob([body],{type:'text/plain;charset=utf-8'})),a=document.createElement('a');a.href=url;a.download='wordshift-abstract.txt';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);notify(draft?'Exported the current preview.':'Exported your current draft.');

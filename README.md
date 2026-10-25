@@ -25,6 +25,8 @@ Then open <http://127.0.0.1:8765/>.
 
 Before & after compares against the accepted baseline. A fragment decision keeps its affected content block fixed during later automatic resizing, so a later drag cannot silently replace that decision. Use **Edit** to revise the block directly, or **Reset demo** to start over. **Undo** restores the previous decision or proposal.
 
+Use **Review section** to focus on one section or see all pending fragments. Section counts include protected changes; **Previous** and **Next** skip protected blocks. Comparison tabs and marked phrases select the matching section. After a decision, the reviewer moves to a nearby available fragment instead of returning to the top of the list. **Undo** also restores the previous section and selected fragment. Bulk actions still apply to all remaining changes across every section.
+
 You can also add an idea, choose reductions at the exchange desk, restore shelved content, protect a block, and export the working text. Removed text shown for review is excluded from the working word count and export.
 
 ## Behavior and limits
@@ -48,6 +50,8 @@ node build.cjs
 ```
 
 The build combines the source files into the tracked, self-contained `dist/WordShift.html`. Rebuild it after changing the source.
+
+Pull requests and pushes to `main` run the four behavior checks and rebuild the standalone file using Node.js 24. The build check fails if the committed bundle differs from its sources.
 
 | File | Purpose |
 | --- | --- |

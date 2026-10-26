@@ -18,13 +18,11 @@ jobs:
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: '24'
-      - name: Test behavior
+      - name: Test workspace and frozen demo
         run: |
-          node model.test.cjs
-          node diff.test.cjs
-          node review.test.cjs
-          node app.test.cjs
-      - name: Verify standalone build
+          npm test
+          npm run test:demo
+      - name: Verify frozen standalone build
         run: |
-          node build.cjs
-          git diff --exit-code -- dist/WordShift.html
+          npm run build:demo
+          git diff --exit-code -- demo/dist/WordShift.html

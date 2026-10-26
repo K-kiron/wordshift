@@ -1,69 +1,67 @@
 # WordShift
 
-A browser prototype for editing within a shared word budget. Resize sections, compare proposed changes, and accept or reject individual additions and deletions while keeping the content you have already chosen.
+WordShift is a local writing workspace for revising your own text within a word budget. Import a draft, allocate space between sections, request a rewrite from a configured model, and review each proposed addition or deletion before it becomes part of your draft.
 
-WordShift uses prepared English sentences and fictional campus study data. It demonstrates editing interactions; it does not generate new prose.
+The original prepared-content prototype is preserved in [`demo/`](demo/README.md). The main workspace starts empty and works with your own sections and text.
 
-## Open the prototype
+## Run locally
 
-Open [`dist/WordShift.html`](dist/WordShift.html) in a modern browser. This self-contained file needs no installation, server, account, or network connection.
-
-To serve the source version locally instead, run:
+Install Node.js 24 or newer, then run from this repository:
 
 ```sh
-python -m http.server 8765 --bind 127.0.0.1 --directory dist
+npm start
 ```
 
-Then open <http://127.0.0.1:8765/>.
+Open [http://127.0.0.1:8787/](http://127.0.0.1:8787/). There are no package dependencies or installation steps. Keep the server running while using the workspace.
 
-## Try an editing decision
+Open **Connect a model** and configure your provider:
 
-1. Increase the Methods allocation. In **Redistribute** mode, other unlocked sections give up space; **Free growth** lets the total follow individual sections. Drag a slider or allocation boundary, or type a requested length.
-2. Inspect the tracked changes in the document and the **Before & after** panel. Accept one Methods addition, then reject one Background deletion. Each action affects only that contiguous changed fragment and updates the counts immediately.
-3. Compare **Working preview**, which includes unresolved proposals, with **Accepted**, which reflects decisions already committed to the baseline. Restoring deleted words can put the preview over its limit. Make room elsewhere or raise the limit.
-4. Review the remaining fragments individually, or use **Accept all remaining** when the preview fits the budget. **Reject all remaining** discards unresolved changes while preserving individual acceptances. Turn off **Show changes** to read a clean preview.
-
-Before & after compares against the accepted baseline. A fragment decision keeps its affected content block fixed during later automatic resizing, so a later drag cannot silently replace that decision. Use **Edit** to revise the block directly, or **Reset demo** to start over. **Undo** restores the previous decision or proposal.
-
-Use **Review section** to focus on one section or see all pending fragments. Section counts include protected changes; **Previous** and **Next** skip protected blocks. Comparison tabs and marked phrases select the matching section. After a decision, the reviewer moves to a nearby available fragment instead of returning to the top of the list. **Undo** also restores the previous section and selected fragment. Bulk actions still apply to all remaining changes across every section.
-
-You can also add an idea, choose reductions at the exchange desk, restore shelved content, protect a block, and export the working text. Removed text shown for review is excluded from the working word count and export.
-
-## Behavior and limits
-
-- Prepared rewrites use complete sentences within each block's available range. Actual counts can differ from requested allocations; the interface reports those limits. Text is never padded or cut mid-sentence.
-- Allocation locks preserve a section's allocation and text. Content protection and direct edits preserve exact wording. Shelved ideas return only when restored.
-- Word counts include whitespace-separated tokens containing an English letter or digit. Headings are excluded.
-- Word comparisons retain original text. Very large replacement spans use a coarser comparison to keep resizing responsive.
-- The session stays in browser memory. There are no service calls, uploads, or persistent storage. Refreshing or closing the page loses the session; export text to keep a copy.
-
-## Develop and verify
-
-Node.js 18 or newer is sufficient. There are no package dependencies or installation steps.
-
-```sh
-node model.test.cjs
-node diff.test.cjs
-node review.test.cjs
-node app.test.cjs
-node build.cjs
-```
-
-The build combines the source files into the tracked, self-contained `dist/WordShift.html`. Rebuild it after changing the source.
-
-Pull requests and pushes to `main` run the four behavior checks and rebuild the standalone file using Node.js 24. The build check fails if the committed bundle differs from its sources.
-
-| File | Purpose |
+| Field | What to enter |
 | --- | --- |
-| `dist/index.html` | Source page and controls |
-| `dist/style.css` | Layout, styling, and responsive presentation |
-| `dist/presets.js` | Fictional study content and prepared sentence variants |
-| `dist/model.js` | Word counting, allocations, and content state |
-| `dist/diff.js` | Word comparisons and changed fragments |
-| `dist/review.js` | Individual review decisions and accepted baseline |
-| `dist/app.js` | Browser interactions and rendering |
-| `build.cjs` | Standalone file assembly |
-| `*.test.cjs` | Dependency-free behavior checks |
+| Base URL | The compatible API root, such as `https://api.openai.com/v1`, including any provider-specific prefix. Do not append `/chat/completions`. |
+| Model ID | The exact model identifier supplied by your provider. |
+| API key | Your provider key. A loopback provider using HTTP may allow a blank key. |
+
+Use **Test connection**, then **Save connection**. A running compatible provider, with credentials where required, is needed to generate prose; provider calls may incur charges. The default local address serves one user on the same computer. This prototype is not ready for shared hosting or production deployment.
+
+The local server forwards requests using the provider's [chat completions interface](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create). Compatible providers can differ in supported models and response formats. The connection check uses the provider's models endpoint where supported; a successful check does not guarantee that every model can complete a rewrite.
+
+## Edit and review
+
+1. Start with a blank workspace, add sections, or import a `.txt`, `.md`, or exported project JSON file. Set a total word budget and adjust each section's allocation using its controls or the boundaries between sections.
+2. Lock sections whose allocation and wording must remain fixed. The model receives them as context but is instructed to return revisions only for unlocked sections.
+3. Request a rewrite explicitly, or enable automatic requests after allocation changes. Automatic requests wait until a drag finishes or changes settle. Superseded requests are cancelled and stale results are discarded.
+4. Inspect the proposed changes. Accept or reject individual fragments, or resolve the remaining proposal together. Returned text is validated and shown for review; it never replaces the draft automatically. A provider error leaves the draft intact.
+5. A section with a review decision keeps its exact wording during later rewrites. Explicitly release that protection when you want to rewrite it again. Export text for a readable copy or project JSON to preserve the editable workspace.
+
+Counts recognize words across Unicode scripts. They are approximate editorial counts, not provider tokens or a guarantee of a model's output length. Requested allocations guide the rewrite; check the reported counts and review the wording before accepting it.
+
+The workspace supports 1–12 sections, total budgets of 50–20,000 words, and up to 100,000 text characters on each side of a comparison. Markdown import recognizes `#` through `######` headings; it does not render full Markdown or import PDF/Word files. Large replacement spans use coarser review fragments to keep comparisons responsive.
+
+## Your text and credentials
+
+Draft text and pending review decisions autosave in this browser's local storage. That storage can contain private prose and remains on the device until replaced or cleared. Browser cleanup, private browsing, or a changed local address can make saved work unavailable. Export project backups for anything you need to keep. **New document** replaces the saved workspace after confirmation; its session Undo history remains in memory until refresh. An unreadable saved workspace is preserved for recovery until you explicitly import or start a new document.
+
+The API key is held only in the local server process's memory. It is not saved in browser storage, project files, exports, or application logs. Restarting the server clears it, so enter it again for the next session. Rewrite requests send the document, including kept and locked sections as context, its budgets, and your instructions to the configured provider. Choose an endpoint you trust with that content.
+
+## Verify and develop
+
+```sh
+npm test
+npm run test:demo
+npm run build:demo
+```
+
+Workspace tests use a fake local upstream provider and require no real credentials or paid calls. The demo checks preserve the prepared-content behavior. The demo build recreates the self-contained [`demo/dist/WordShift.html`](demo/dist/WordShift.html); it can still be opened directly without a server. With the local server running, the frozen demo is also available at [http://127.0.0.1:8787/demo/](http://127.0.0.1:8787/demo/).
+
+Pull requests and pushes to `main` run both sets of checks and verify that the demo bundle matches its sources. The main workspace serves static files directly and needs no build step.
+
+| Path | Purpose |
+| --- | --- |
+| `server.cjs` | Local static server and provider bridge |
+| `web/` | Workspace interface, allocation state, and fragment review |
+| `test/` | Workspace and provider behavior checks |
+| `demo/` | Frozen prepared-content prototype, checks, and standalone build |
 
 ## License
 

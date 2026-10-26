@@ -1,0 +1,258 @@
+(() => {
+  'use strict';
+  const D=WordShiftDocument, $=id=>document.getElementById(id), STORAGE='wordshift.workspace.v1', PREFS='wordshift.preferences.v1';
+  const escape=value=>String(value).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  let state=D.create(), history=[], scope='all', selected=null, editor=null, controlIds='', csrfToken='', connection={configured:false,hasKey:false}, request=null, revision=0, timer=null, gesture=null, recovery=null;
+  const clone=value=>JSON.parse(JSON.stringify(value));
+  const snapshot=()=>({state:clone(state),scope,selected:selected&&{...selected}});
+  function remember(value=snapshot()) { history.push(value);if(history.length>50)history.shift(); }
+  function notify(message,error=false) { $('notice-text').textContent=message;$('notice').hidden=false;$('notice').classList.toggle('warning',error); }
+  function status(message) { $('rewrite-status').textContent=message; }
+  function invalidate(message) {
+    revision++;clearTimeout(timer);timer=null;
+    if(request){request.controller.abort();request=null;status(message||'Request cancelled because the document changed.');}
+  }
+  function save() {
+    if(recovery!==null){$('save-status').textContent='Recovery copy pending · not saved';return;}
+    try { localStorage.setItem(STORAGE,D.serialize(state));$('save-status').textContent='Saved on this device'; }
+    catch { $('save-status').textContent='Not saved';$('storage-message').textContent='Browser storage is unavailable or full. Export a project file to keep this workspace.';$('storage-notice').hidden=false; }
+  }
+  function change(fn,{record=true,paint=true}={}) {
+    try {
+      const next=D.validate(fn(state));
+      if(JSON.stringify(next)===JSON.stringify(state))return false;
+      if(record)remember();invalidate();state=next;save();if(paint)render();else renderActions();return true;
+    } catch(error){notify(error.message,true);if(paint)render();return false;}
+  }
+  function availableChanges(changes=D.pending(state)) { return changes.filter(c=>scope==='all'||c.sectionId===scope); }
+  const isSelected=c=>selected?.id===c.sectionId&&selected.index===c.index;
+  function select(c){selected=c?{id:c.sectionId,index:c.index}:null;}
+  function focusSelected() {
+    const card=selected&&$('change-review').querySelector(`[data-review-id="${selected.id}"][data-review-index="${selected.index}"]`);
+    if(card){card.querySelector('button').focus({preventScroll:true});card.scrollIntoView({block:'nearest'});}
+    else (state.draft?$('review-section'):$('undo')).focus({preventScroll:true});
+  }
+  function decide(id,index,decision,before,after) {
+    if(state.sections.find(s=>s.id===id)?.text!==before||D.workingText(state,id)!==after)return notify('The proposal changed. Select the fragment again.');
+    const current=availableChanges(), position=current.findIndex(c=>c.sectionId===id&&c.index===index), neighbor=current[position+1]||current[position-1];
+    selected={id,index};
+    if(!change(s=>D.decide(s,id,index,decision),{paint:false}))return;
+    const pending=availableChanges();select(pending.find(c=>neighbor&&c.sectionId===neighbor.sectionId&&c.type===neighbor.type&&c.text===neighbor.text)||pending[Math.min(Math.max(position,0),pending.length-1)]);
+    render();focusSelected();notify(`${decision==='accept'?'Accepted':'Rejected'} one change. This section's wording will be kept until you release it.`);
+  }
+  async function api(path,{method='GET',body,signal}={}) {
+    const response=await fetch(`/api/${path}`,{method,signal,headers:{...(body?{'Content-Type':'application/json'}:{}),...(method!=='GET'?{'X-WordShift-Token':csrfToken}:{})},...(body?{body:JSON.stringify(body)}:{})});
+    const data=await response.json().catch(()=>null);
+    if(!response.ok)throw new Error(data?.error?.message||`The local service returned an error (${response.status}).`);
+    if(!data)throw new Error('The local service returned an unreadable response.');
+    return data;
+  }
+  function autoRequest() {
+    clearTimeout(timer);timer=null;
+    if(!$('auto-rewrite').checked||!connection.configured)return;
+    status('Allocation changed. A rewrite will start when the controls settle.');
+    timer=setTimeout(()=>{timer=null;rewrite();},650);
+  }
+  async function rewrite() {
+    clearTimeout(timer);timer=null;
+    if(!connection.configured){connectionFields();$('connection-dialog').showModal();return;}
+    if(!state.sections.some(s=>D.workingText(state,s.id).trim()))return notify('Import or write some text first. The model revises your source rather than inventing a document.',true);
+    if(!state.sections.some(s=>!s.locked&&!s.kept))return notify('All sections are kept or locked. Release a section before requesting another rewrite.');
+    invalidate();const controller=new AbortController(), ticket={controller,revision};request=ticket;
+    const payload={budget:state.budget,instructions:state.instructions,sections:state.sections.map(s=>({id:s.id,title:s.title,text:D.workingText(state,s.id),target:s.target,locked:s.locked||s.kept}))};
+    status(`Requesting a revision from ${connection.model}… Your accepted draft is safe.`);renderActions();
+    try {
+      const result=await api('rewrite',{method:'POST',body:payload,signal:controller.signal});
+      if(request!==ticket||revision!==ticket.revision)return;
+      const next=D.stage(state,result.sections);remember();state=next;revision++;request=null;save();
+      select(null);render();
+      const counts=D.counts(state), pending=D.pending(state).length;
+      status(pending?`Revision ready · ${counts.working} working words / ${state.budget} requested. Review the suggestions below.`:'The model kept your wording. There are no new changes to review.');
+    } catch(error) {
+      if(request!==ticket)return;
+      request=null;
+      status(error.name==='AbortError'?'Request cancelled. Your draft is unchanged.':'Rewrite failed. Your draft is unchanged.');
+      if(error.name!=='AbortError')notify(error.message,true);
+    } finally { if(request===ticket)request=null;renderActions(); }
+  }
+  function startGesture(){if(!gesture)gesture=snapshot();}
+  function endGesture(){const changed=gesture&&JSON.stringify(gesture.state)!==JSON.stringify(state);if(changed)remember(gesture);gesture=null;renderActions();if(changed)autoRequest();}
+  function numberInput(id,fn) {
+    const input=$(id);
+    const commit=()=>{if(input.value===''){render();return;}if(change(s=>fn(s,Number(input.value))))autoRequest();};
+    input.onchange=commit;input.onkeydown=e=>{if(e.key==='Enter')input.blur();};
+  }
+  function buildControls() {
+    const ids=state.sections.map(s=>s.id).join('|');if(ids===controlIds)return;controlIds=ids;
+    $('section-controls').innerHTML=state.sections.map((s,i)=>`<div><div class="control-top"><label class="control-title" id="target-label-${s.id}" for="target-${s.id}"></label><button class="allocation-lock" data-lock="${s.id}" aria-label="Lock allocation for ${escape(s.title)}" aria-pressed="${s.locked}">Lock</button></div><div class="section-range-row"><input type="range" id="target-${s.id}" min="0" max="20000" aria-label="${escape(s.title)} word budget"><input type="number" id="number-${s.id}" min="0" max="20000" aria-label="${escape(s.title)} requested words"></div><p class="control-meta" id="meta-${s.id}"></p></div>`).join('');
+    $('allocation-bar').innerHTML=state.sections.map((s,i)=>`<div class="allocation-segment tone-${i%6}" id="segment-${s.id}"><span></span><strong></strong></div>`).join('')+state.sections.slice(0,-1).map((s,i)=>`<button class="boundary" id="boundary-${i}" role="slider" aria-label="Transfer word budget between sections ${i+1} and ${i+2}" aria-valuemin="0">↔</button>`).join('');
+    state.sections.forEach(s=>{
+      const range=$(`target-${s.id}`);range.onpointerdown=startGesture;
+      range.oninput=()=>{startGesture();change(doc=>D.allocate(doc,s.id,Number(range.value)),{record:false});};range.onchange=endGesture;
+      numberInput(`number-${s.id}`,(doc,n)=>D.allocate(doc,s.id,n));
+    });
+    document.querySelectorAll('[data-lock]').forEach(button=>button.onclick=()=>change(doc=>D.updateSection(doc,button.dataset.lock,{locked:!doc.sections.find(s=>s.id===button.dataset.lock).locked})));
+    state.sections.slice(0,-1).forEach((section,index)=>{
+      const handle=$(`boundary-${index}`), right=state.sections[index+1];
+      handle.onkeydown=e=>{
+        if(!['ArrowLeft','ArrowRight','Home','End'].includes(e.key))return;e.preventDefault();
+        const left=state.sections.find(s=>s.id===section.id), next=state.sections.find(s=>s.id===right.id);
+        const delta=e.key==='Home'?left.target:e.key==='End'?-next.target:(e.key==='ArrowLeft'?1:-1)*(e.shiftKey?10:1);
+        if(change(doc=>D.transfer(doc,section.id,right.id,Math.min(left.target,Math.max(-next.target,delta)))))autoRequest();
+      };
+      handle.onpointerdown=e=>{
+        if(handle.disabled)return;e.preventDefault();startGesture();const original=clone(state), x=e.clientX, width=$('allocation-bar').getBoundingClientRect().width;
+        handle.setPointerCapture(e.pointerId);
+        const move=event=>{
+          const left=original.sections[index], next=original.sections[index+1], delta=Math.min(left.target,Math.max(-next.target,Math.round((x-event.clientX)/width*original.budget)));
+          change(()=>D.transfer(original,left.id,next.id,delta),{record:false});
+        };
+        const finish=()=>{handle.removeEventListener('pointermove',move);handle.removeEventListener('pointerup',finish);handle.removeEventListener('pointercancel',finish);endGesture();};
+        handle.addEventListener('pointermove',move);handle.addEventListener('pointerup',finish);handle.addEventListener('pointercancel',finish);
+      };
+    });
+  }
+  function renderBudget(counts) {
+    buildControls();$('total-number').value=state.budget;$('total-range').value=state.budget;
+    const locked=state.sections.filter(s=>s.locked).reduce((sum,s)=>sum+s.target,0), allLocked=state.sections.every(s=>s.locked);
+    for(const id of ['total-number','total-range']){$(id).disabled=allLocked;$(id).min=Math.max(50,locked);}
+    $('working-count').textContent=`${counts.working} / ${state.budget}`;
+    $('budget-status').textContent=counts.working>state.budget?`${counts.working-state.budget} words over budget`:`${state.budget-counts.working} words available`;
+    $('accepted-count').textContent=`${counts.accepted} accepted words`;
+    document.querySelector('.usage').classList.toggle('over',counts.working>state.budget);
+    let used=0;
+    state.sections.forEach((section,i)=>{
+      const others=state.sections.filter(s=>s.id!==section.id), held=others.filter(s=>s.locked).reduce((sum,s)=>sum+s.target,0), otherTotal=others.reduce((sum,s)=>sum+s.target,0);
+      const disabled=section.locked||(state.mode==='fixed'&&!others.some(s=>!s.locked));
+      const min=state.mode==='free'?Math.max(0,50-otherTotal):0,max=state.mode==='free'?20000-otherTotal:state.budget-held;
+      for(const id of [`target-${section.id}`,`number-${section.id}`]){const input=$(id);input.value=section.target;input.min=min;input.max=max;input.disabled=disabled;input.setAttribute('aria-label',`${section.title} ${id.startsWith('target')?'word budget':'requested words'}`);}
+      $(`target-label-${section.id}`).textContent=section.title||'Untitled section';
+      $(`meta-${section.id}`).textContent=`${counts.sections[section.id].working} actual / ${section.target} requested${section.kept?' · Wording kept':''}${section.locked?' · Locked':''}`;
+      const segment=$(`segment-${section.id}`);segment.style.width=`${section.target/state.budget*100}%`;segment.querySelector('span').textContent=section.title;segment.querySelector('strong').textContent=section.target;
+      const button=document.querySelector(`[data-lock="${section.id}"]`);button.setAttribute('aria-pressed',section.locked);button.setAttribute('aria-label',`Lock allocation for ${section.title}`);button.textContent=section.locked?'Locked':'Lock';
+      used+=section.target;
+      if(i<state.sections.length-1){const handle=$(`boundary-${i}`);handle.style.left=`${used/state.budget*100}%`;handle.disabled=section.locked||state.sections[i+1].locked;handle.setAttribute('aria-valuenow',section.target);handle.setAttribute('aria-valuemax',section.target+state.sections[i+1].target);}
+    });
+    document.querySelectorAll('[data-mode]').forEach(button=>button.setAttribute('aria-pressed',button.dataset.mode===state.mode));
+  }
+  function marked(section) {
+    const current=D.workingText(state,section.id);
+    if(!$('show-changes').checked)return escape(current);
+    return WordShiftDiff.diff(section.text,current).map((part,index)=>part.type==='equal'?escape(part.text):`<button class="inline-review" data-select-section="${section.id}" data-select-part="${index}" aria-pressed="${selected?.id===section.id&&selected.index===index}" aria-label="Review ${part.type==='insert'?'addition':'deletion'} in ${escape(section.title)}: ${escape(part.text.trim().slice(0,80)||'spacing change')}"><${part.type==='insert'?'ins':'del'} class="${part.type==='insert'?'diff-added':'diff-removed'}">${escape(part.text)}</${part.type==='insert'?'ins':'del'}></button>`).join('');
+  }
+  function renderDocument(counts,pending) {
+    if(document.activeElement!==$('document-title'))$('document-title').value=state.title;
+    if(document.activeElement!==$('instructions'))$('instructions').value=state.instructions;
+    $('draft-state').textContent=pending.length?`${pending.length} pending changes`:'Accepted draft';
+    $('sections').innerHTML=state.sections.map((section,index)=>`<section class="doc-section"><div class="section-heading"><input class="section-title" data-section-title="${section.id}" value="${escape(section.title)}" maxlength="120" aria-label="Section ${index+1} title"><span class="section-stats ${counts.sections[section.id].working>section.target?'over':''}">${counts.sections[section.id].working} actual / ${section.target} requested</span></div><div class="section-copy ${!section.text&&!D.workingText(state,section.id)?'empty-copy':''}">${marked(section)||'Your writing belongs here. Use Edit text or import a draft to begin.'}</div><div class="section-tools"><button data-edit="${section.id}">Edit text</button><button data-keep="${section.id}" aria-pressed="${section.kept}">${section.kept?'Release wording':'Keep wording'}</button><button class="delete-section" data-remove="${section.id}" ${state.sections.length===1||section.locked?'disabled':''}>Remove section</button></div>${section.kept?'<p class="kept-note">Reviewed wording is kept during rewrites. Release it when you want fresh suggestions.</p>':''}</section>`).join('');
+    $('document-count').textContent=`${counts.working} working words · ${counts.accepted} accepted`;
+    document.querySelectorAll('[data-section-title]').forEach(input=>input.onchange=()=>change(doc=>D.updateSection(doc,input.dataset.sectionTitle,{title:input.value.trim()||'Untitled section'})));
+    document.querySelectorAll('[data-edit]').forEach(button=>button.onclick=()=>{
+      editor=button.dataset.edit;const section=state.sections.find(s=>s.id===editor);$('edit-heading').textContent=`Edit ${section.title}`;$('edit-text').value=section.text;$('edit-count').textContent=`${D.count($('edit-text').value)} words`;$('edit-dialog').showModal();$('edit-text').focus();
+    });
+    document.querySelectorAll('[data-keep]').forEach(button=>button.onclick=()=>change(doc=>D.updateSection(doc,button.dataset.keep,{kept:!doc.sections.find(s=>s.id===button.dataset.keep).kept})));
+    document.querySelectorAll('[data-remove]').forEach(button=>button.onclick=()=>confirmAction('Remove this section?','Its text and pending suggestions will be removed. Undo can restore it during this session.',()=>change(doc=>D.removeSection(doc,button.dataset.remove))));
+    document.querySelectorAll('[data-select-section]').forEach(button=>button.onclick=()=>{scope=button.dataset.selectSection;selected={id:scope,index:Number(button.dataset.selectPart)};render();focusSelected();});
+  }
+  function renderReview(counts,pending) {
+    $('review-section').innerHTML=`<option value="all">All sections (${pending.length})</option>`+state.sections.map(s=>`<option value="${s.id}">${escape(s.title)} (${pending.filter(c=>c.sectionId===s.id).length})</option>`).join('');$('review-section').value=scope;
+    const scoped=availableChanges(pending), index=scoped.findIndex(isSelected);
+    $('review-position').textContent=scoped.length?`${index+1} of ${scoped.length} changes`:(pending.length?'This section is reviewed. Choose another section.':'No pending changes. Your accepted text is up to date.');
+    $('review-prev').disabled=index<=0;$('review-next').disabled=index>=scoped.length-1||!scoped.length;
+    const scroll=$('change-review').scrollTop;
+    $('change-review').innerHTML=scoped.map(c=>`<article class="review-card ${isSelected(c)?'selected':''}" data-review-id="${c.sectionId}" data-review-index="${c.index}"><div class="review-card-head"><strong>${c.type==='insert'?'Addition +':'Deletion −'}${D.count(c.text)}w</strong><span>${escape(c.sectionTitle)}</span></div><p class="review-fragment"><${c.type==='insert'?'ins':'del'} class="${c.type==='insert'?'diff-added':'diff-removed'}">${escape(c.text.trim()?c.text:'[Spacing or line breaks]')}</${c.type==='insert'?'ins':'del'}></p><div class="review-actions"><button data-decision="accept" data-section="${c.sectionId}" data-part="${c.index}">Accept</button><button data-decision="reject" data-section="${c.sectionId}" data-part="${c.index}">Reject</button></div></article>`).join('')||'<p class="empty-review">Model suggestions appear here after a rewrite. Your original draft stays intact until you decide.</p>';
+    $('change-review').scrollTop=scroll;
+    document.querySelectorAll('[data-decision]').forEach(button=>{const id=button.dataset.section,before=state.sections.find(s=>s.id===id).text,after=D.workingText(state,id);button.onclick=()=>decide(id,Number(button.dataset.part),button.dataset.decision,before,after);});
+    $('accept-all').disabled=!state.draft||counts.working>state.budget;$('reject-all').disabled=!state.draft;
+    $('bulk-status').textContent=counts.working>state.budget?'Make room or increase the budget before accepting all. Individual decisions are still available.':state.draft?'Fits the total budget. Resolve the remaining suggestions together.':'Nothing waiting for review.';
+  }
+  function renderActions() {
+    $('undo').disabled=!history.length;$('cancel-rewrite').hidden=!request;$('rewrite').disabled=!!request;$('rewrite').textContent=request?'Rewriting…':'Rewrite to budget ↗';
+    $('connection-label').textContent=connection.configured?connection.model:'Connect a model';$('connection-dot').textContent=connection.configured?'●':'○';$('connection-open').classList.toggle('ready',connection.configured);
+    $('provider-footer').textContent=connection.configured?`Model: ${connection.model} · ${new URL(connection.baseUrl).host}`:'No model connected';
+    $('add-section').disabled=state.sections.length>=12;
+  }
+  function render() {
+    if(scope!=='all'&&!state.sections.some(s=>s.id===scope))scope='all';
+    const pending=D.pending(state), scoped=availableChanges(pending);if(!scoped.some(isSelected))select(scoped[0]);
+    const counts=D.counts(state);renderBudget(counts);renderDocument(counts,pending);renderReview(counts,pending);renderActions();
+  }
+  function confirmAction(title,message,action) {
+    $('confirm-title').textContent=title;$('confirm-message').textContent=message;$('confirm-action').onclick=()=>{action();$('confirm-dialog').close();};$('confirm-dialog').showModal();
+  }
+  function download(content,name,type='text/plain;charset=utf-8') {
+    const url=URL.createObjectURL(new Blob([content],{type})),link=document.createElement('a');link.href=url;link.download=name;link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
+  }
+  function connectionFields() {
+    $('base-url').value=connection.baseUrl||'https://api.openai.com/v1';$('model-id').value=connection.model||'';$('api-key').value='';
+    $('key-status').textContent=connection.hasKey?'A key is in server memory. Leave blank to keep it for the same endpoint.':'Nothing is saved to disk. Local providers may allow an empty key.';
+    $('connection-message').textContent='';$('disconnect').disabled=!connection.configured;
+  }
+  async function saveConnection(close) {
+    let baseUrl;
+    try{baseUrl=new URL($('base-url').value.trim()).href.replace(/\/+$/,'');}catch{$('connection-message').textContent='Enter a valid provider base URL.';return false;}
+    const model=$('model-id').value.trim(),key=$('api-key').value;
+    const body={baseUrl,model,...(key||!connection.hasKey||baseUrl!==connection.baseUrl?{apiKey:key}:{})};
+    try {invalidate('Request cancelled because the connection changed.');const data=await api('connection',{method:'PUT',body});connection=data.connection;$('api-key').value='';$('disconnect').disabled=false;renderActions();$('key-status').textContent=connection.hasKey?'Connection is configured. Your key is held only in local server memory.':'Connection is configured without a key for this local provider.';if(close)$('connection-dialog').close();status('Model configured. Import your writing or request a revision.');return true;}
+    catch(error){$('connection-message').textContent=error.message;return false;}finally{renderActions();}
+  }
+  $('connection-open').onclick=()=>{connectionFields();$('connection-dialog').showModal();};
+  $('connection-form').onsubmit=async event=>{event.preventDefault();await saveConnection(true);};
+  $('test-connection').onclick=async()=>{
+    $('connection-message').textContent='Checking the provider…';$('test-connection').disabled=true;
+    try{if(!await saveConnection(false))return;const data=await api('connection/test',{method:'POST'});$('connection-message').textContent=data.warning|| (data.modelFound?'Connection checked. Your model is listed by the provider.':'Connection checked. Model availability must be verified by a rewrite.');}
+    catch(error){$('connection-message').textContent=error.message;}finally{$('test-connection').disabled=false;}
+  };
+  $('disconnect').onclick=async()=>{try{invalidate();connection=(await api('connection',{method:'DELETE'})).connection;connectionFields();renderActions();status('Disconnected. Drafts remain on this device.');}catch(error){$('connection-message').textContent=error.message;}};
+  document.querySelectorAll('[data-close]').forEach(button=>button.onclick=()=>{$(button.dataset.close).close();if(button.dataset.close==='connection-dialog')$('api-key').value='';});
+  $('connection-dialog').addEventListener('close',()=>$('api-key').value='');
+  $('rewrite').onclick=rewrite;$('cancel-rewrite').onclick=()=>{invalidate();status('Request cancelled. Your draft is unchanged.');renderActions();};
+  $('auto-rewrite').onchange=()=>{try{localStorage.setItem(PREFS,JSON.stringify({autoRewrite:$('auto-rewrite').checked}));}catch{}clearTimeout(timer);timer=null;status($('auto-rewrite').checked?'Automatic rewriting is on. A settled allocation change sends one request.':'Automatic rewriting is off. Use Rewrite to budget when ready.');};
+  $('total-range').onpointerdown=startGesture;$('total-range').oninput=()=>{startGesture();change(doc=>D.setBudget(doc,Number($('total-range').value)),{record:false});};$('total-range').onchange=endGesture;numberInput('total-number',(doc,n)=>D.setBudget(doc,n));
+  document.querySelectorAll('[data-mode]').forEach(button=>button.onclick=()=>change(doc=>D.setMode(doc,button.dataset.mode)));
+  $('show-changes').onchange=render;
+  $('review-section').onchange=()=>{scope=$('review-section').value;select(null);render();};
+  for(const [id,step] of [['review-prev',-1],['review-next',1]])$(id).onclick=()=>{const pending=availableChanges(),index=pending.findIndex(isSelected),next=pending[index+step];if(next){select(next);render();focusSelected();}};
+  $('accept-all').onclick=()=>change(D.acceptAll);$('reject-all').onclick=()=>change(D.rejectAll);
+  $('undo').onclick=()=>{const last=history.pop();if(!last)return;invalidate();state=last.state;scope=last.scope;selected=last.selected;save();render();status('Restored the previous document state.');};
+  $('document-title').oninput=()=>change(doc=>D.updateMeta(doc,{title:$('document-title').value}),{paint:false});
+  $('instructions').oninput=()=>change(doc=>D.updateMeta(doc,{instructions:$('instructions').value}),{paint:false});
+  $('add-section').onclick=()=>{if(change(doc=>D.addSection(doc))){const id=state.sections.at(-1).id;document.querySelector(`[data-section-title="${id}"]`).focus();}};
+  $('edit-text').oninput=()=>$('edit-count').textContent=`${D.count($('edit-text').value)} words`;
+  $('edit-form').onsubmit=event=>{event.preventDefault();if($('edit-text').value===state.sections.find(s=>s.id===editor).text||change(doc=>D.setText(doc,editor,$('edit-text').value)))$('edit-dialog').close();};
+  $('import-open').onclick=()=>{$('import-message').textContent='';$('import-dialog').showModal();};
+  $('import-file').onchange=async()=>{
+    const file=$('import-file').files[0];if(!file)return;
+    if(file.size>1000000){$('import-message').textContent='Choose a file smaller than 1 MB.';return;}
+    try{$('import-text').value=await file.text();$('import-message').textContent=`Loaded ${file.name}. Import to replace this workspace.`;}catch{$('import-message').textContent='The file could not be read.';}
+  };
+  $('import-form').onsubmit=event=>{
+    event.preventDefault();const text=$('import-text').value;
+    try{
+      const trimmed=text.trim();if(!trimmed)throw new Error('Paste text or choose a project file first.');
+      let parsed;
+      const projectFile=$('import-file').files?.[0]?.name.toLowerCase().endsWith('.json');
+      if(projectFile)parsed=JSON.parse(trimmed);
+      else if(trimmed.startsWith('{')){try{parsed=JSON.parse(trimmed);}catch{if(/"version"\s*:/.test(trimmed))throw new Error('This project file is not valid JSON.');}}
+      const isProject=parsed&&typeof parsed==='object'&&('version' in parsed||'sections' in parsed);
+      const next=projectFile||isProject?D.validate(parsed):D.importText(text);
+      recovery=null;$('storage-notice').hidden=true;$('recovery').hidden=true;
+      if(!change(()=>next))save();scope='all';select(null);render();$('import-dialog').close();$('import-file').value='';notify('Imported your writing. Set the budget, then request a revision.');
+    }catch(error){$('import-message').textContent=`Import failed. ${error.message}`;}
+  };
+  $('export-open').onclick=()=>$('export-dialog').showModal();
+  document.querySelectorAll('[data-export]').forEach(button=>button.onclick=()=>{
+    const kind=button.dataset.export;
+    if(kind==='project')download(D.serialize(state),'wordshift-project.json','application/json');
+    else download(`# ${state.title}\n\n`+state.sections.map(s=>`## ${s.title}\n\n${kind==='working'?D.workingText(state,s.id):s.text}`).join('\n\n'),'wordshift-'+kind+'.md');
+    $('export-dialog').close();
+  });
+  $('new-document').onclick=()=>confirmAction('Start a new document?','The saved workspace on this browser will be replaced. Export a project first to keep a permanent copy. Undo is available until you refresh.',()=>{recovery=null;$('storage-notice').hidden=true;$('recovery').hidden=true;if(!change(()=>D.create()))save();scope='all';select(null);render();});
+  $('notice-dismiss').onclick=()=>$('notice').hidden=true;
+  $('recovery').onclick=()=>download(recovery,'wordshift-recovery.json','application/json');
+  try {const saved=localStorage.getItem(STORAGE);if(saved)state=D.validate(JSON.parse(saved));}
+  catch {try{recovery=localStorage.getItem(STORAGE);}catch{}$('storage-message').textContent='The saved workspace could not be opened. Download its recovery copy before starting again.';$('storage-notice').hidden=false;$('recovery').hidden=!recovery;}
+  try{$('auto-rewrite').checked=JSON.parse(localStorage.getItem(PREFS)||'{}').autoRewrite===true;}catch{}
+  render();
+  api('session').then(data=>{csrfToken=data.csrfToken;connection=data.connection;renderActions();status(connection.configured?'Model configured. Ready to revise your writing.':'Connect a model when you are ready. Your writing stays local until you rewrite.');}).catch(()=>{notify('The local service is unavailable. Start this workspace with npm start; opening the HTML file directly cannot connect a model.',true);status('Local service unavailable.');});
+})();

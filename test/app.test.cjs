@@ -241,6 +241,27 @@ test('plain prose beginning with a brace imports as text', async () => {
   assert.equal(app.get('import-dialog').open, false);
 });
 
+test('file selection uses English page controls and resets its filename after import', async () => {
+  const app = await launch(), input = app.get('import-file');
+  assert.equal(input.hidden, true, 'browser-localized file control is not displayed');
+  assert.equal(app.get('import-file-open').textContent, 'Choose file');
+  assert.equal(app.get('import-file-name').textContent, 'No file selected');
+  let opened = 0;
+  input.onclick = () => opened++;
+  app.get('import-file-open').click();
+  assert.equal(opened, 1, 'the visible button activates the native chooser');
+  input.files = [{ name: '<My draft>.md', size: 50, text: async () => '# Notes\nMy original writing.' }];
+  await input.fire('change');
+  assert.equal(app.get('import-file-name').textContent, '<My draft>.md');
+  assert.equal(app.get('import-file-name').children.length, 1, 'filename is text, not interpreted markup');
+  app.get('import-form').fire('submit');
+  assert.equal(app.project().sections[0].text, 'My original writing.');
+  assert.equal(app.get('import-file-name').textContent, 'No file selected');
+  input.files = [];
+  await input.fire('change');
+  assert.equal(app.get('import-file-name').textContent, 'No file selected');
+});
+
 test('equivalent endpoint spelling with a blank key keeps the server-held credential', async () => {
   const app = await populated();
   app.get('connection-open').click();

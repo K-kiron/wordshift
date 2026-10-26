@@ -221,8 +221,9 @@
   $('edit-text').oninput=()=>$('edit-count').textContent=`${D.count($('edit-text').value)} words`;
   $('edit-form').onsubmit=event=>{event.preventDefault();if($('edit-text').value===state.sections.find(s=>s.id===editor).text||change(doc=>D.setText(doc,editor,$('edit-text').value)))$('edit-dialog').close();};
   $('import-open').onclick=()=>{$('import-message').textContent='';$('import-dialog').showModal();};
+  $('import-file-open').onclick=()=>$('import-file').click();
   $('import-file').onchange=async()=>{
-    const file=$('import-file').files[0];if(!file)return;
+    const file=$('import-file').files[0];$('import-file-name').textContent=file?file.name:'No file selected';if(!file)return;
     if(file.size>1000000){$('import-message').textContent='Choose a file smaller than 1 MB.';return;}
     try{$('import-text').value=await file.text();$('import-message').textContent=`Loaded ${file.name}. Import to replace this workspace.`;}catch{$('import-message').textContent='The file could not be read.';}
   };
@@ -237,7 +238,7 @@
       const isProject=parsed&&typeof parsed==='object'&&('version' in parsed||'sections' in parsed);
       const next=projectFile||isProject?D.validate(parsed):D.importText(text);
       recovery=null;$('storage-notice').hidden=true;$('recovery').hidden=true;
-      if(!change(()=>next))save();scope='all';select(null);render();$('import-dialog').close();$('import-file').value='';notify('Imported your writing. Set the budget, then request a revision.');
+      if(!change(()=>next))save();scope='all';select(null);render();$('import-dialog').close();$('import-file').value='';$('import-file-name').textContent='No file selected';notify('Imported your writing. Set the budget, then request a revision.');
     }catch(error){$('import-message').textContent=`Import failed. ${error.message}`;}
   };
   $('export-open').onclick=()=>$('export-dialog').showModal();

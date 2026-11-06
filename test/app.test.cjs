@@ -375,7 +375,7 @@ test('rewrite suggestions stage for review, survive reload, and errors preserve 
   assert.match(app.get('notice-text').textContent, /Provider is unavailable/);
   app.document.querySelector('[data-decision="accept"]').click();
   const decided = app.project();
-  assert.equal(decided.sections[0].kept, true, 'reviewed wording is protected');
+  assert.equal(decided.sections[0].kept, false, 'a review decision does not lock the section');
   assert.notDeepEqual(decided, staged);
 });
 
@@ -612,10 +612,52 @@ test('import cannot submit the previous text while a selected file is loading', 
   assert.equal(app.project().sections[0].text, 'Selected file text');
 });
 
-async function keptReview() {
+test('legacy reviewed sections remain unlocked and automatically generate toward changed total and section targets', async () => {
+  const D = require('../web/document.js');
+  const source = D.importText('# Background\nOriginal background.\n\n# Methods\nOriginal methods.');
+  source.sections.forEach(section => { section.kept = true; });
+  const app = await launch(new Map([[STORAGE, JSON.stringify(source)]]));
+  await app.configure();
+  app.get('auto-rewrite').checked = true; app.get('auto-rewrite').fire('change');
+  app.respond(async options => response({ sections: JSON.parse(options.body).sections.filter(s => !s.locked).map(s => ({ id: s.id, text: 'expanded '.repeat(s.target) })) }));
+  app.get('total-number').value = '7475'; app.get('total-number').fire('change');
+  await app.advance(650);
+  const request = app.requests.find(r => r.url === '/api/rewrite');
+  assert.ok(request, 'unlocked legacy sections must not block generation');
+  const payload = JSON.parse(request.body);
+  assert.ok(payload.sections.every(section => section.locked === false));
+  assert.equal(D.counts(app.project()).working, 7475);
+  assert.equal(D.counts(app.project()).accepted, D.counts(source).accepted, 'the generated text remains a reviewable proposal');
+  assert.equal(app.get('rewrite-protection').hidden, true);
+  assert.doesNotMatch(app.get('section-controls').textContent, /Wording kept|Release wording/);
+  const range = app.get('target-section-1'); range.value = '3160'; range.fire('input'); range.fire('change');
+  await app.advance(650);
+  assert.deepEqual(app.project().sections.map(s => s.target), [3160, 4315]);
+  assert.deepEqual(Object.values(D.counts(app.project()).sections).map(s => s.working), [3160, 4315]);
+});
+
+test('reviewing every suggestion never silently prevents the next target rewrite', async () => {
+  for (const decision of ['accept', 'reject', 'accept-all', 'reject-all']) {
+    const app = await previewFixture();
+    await app.configure();
+    if (decision.endsWith('-all')) app.get(decision).click();
+    else {
+      while (app.document.querySelector('[data-decision]')) app.document.querySelector(`[data-decision="${decision}"]`).click();
+    }
+    const baseline = app.project().sections.map(s => s.text);
+    assert.ok(app.project().sections.every(s => !s.locked && !s.kept), `${decision} leaves sections eligible`);
+    app.respond(async options => response({ sections: JSON.parse(options.body).sections.filter(s => !s.locked).map(s => ({ id: s.id, text: 'next '.repeat(s.target) })) }));
+    await app.get('rewrite').click();
+    assert.equal(app.requests.filter(r => r.url === '/api/rewrite').length, 1);
+    assert.deepEqual(app.project().sections.map(s => s.text), baseline);
+    assert.equal(require('../web/document.js').counts(app.project()).working, 40);
+  }
+});
+
+async function lockedReview() {
   const D = require('../web/document.js');
   const state = D.importText('# Background\nOriginal background.\n\n# Methods\nOriginal methods.');
-  state.sections[0].kept = true;
+  state.sections[0].locked = true;
   state.draft = { sections: [{ id: 'section-1', text: 'Original background. Previously restored wording.' }] };
   const app = await launch(new Map([[STORAGE, JSON.stringify(state)]]));
   await app.configure();
@@ -624,9 +666,9 @@ async function keptReview() {
   return app;
 }
 
-test('automatic drag rewrites expose fresh sections instead of leaving a kept section filter selected', async () => {
+test('automatic drag rewrites expose fresh sections instead of leaving a locked section filter selected', async () => {
   for (const order of [['pointerup', 'change'], ['change', 'pointerup']]) {
-    const app = await keptReview(), before = app.project();
+    const app = await lockedReview(), before = app.project();
     app.respond(async () => response({ sections: [{ id: 'section-2', text: 'Updated methods for the new allocation.' }] }));
     const range = app.get('total-range');
     range.value = '700'; range.fire('input');
@@ -649,7 +691,7 @@ test('automatic drag rewrites expose fresh sections instead of leaving a kept se
 });
 
 test('rapid allocation changes debounce and unchanged model output does not announce stale suggestions as new', async () => {
-  const app = await keptReview(), range = app.get('total-range');
+  const app = await lockedReview(), range = app.get('total-range');
   app.respond(async options => response({ sections: JSON.parse(options.body).sections.filter(s => !s.locked).map(s => ({ id: s.id, text: s.text })) }));
   range.value = '600'; range.fire('input'); range.fire('change');
   await app.advance(400);
@@ -662,26 +704,30 @@ test('rapid allocation changes debounce and unchanged model output does not anno
   assert.equal(app.project().draft.sections[0].text, 'Original background. Previously restored wording.');
 });
 
-test('all-protected allocations explain the block instead of leaving an automatic request queued', async () => {
-  const app = await keptReview();
-  app.document.querySelector('[data-keep="section-2"]').click();
-  const range = app.get('total-range'); range.value = '800'; range.fire('input'); range.fire('change');
+test('only explicitly locked sections block generation and disable target controls', async () => {
+  const app = await lockedReview();
+  app.document.querySelector('[data-lock="section-2"]').click();
+  assert.equal(app.get('total-range').disabled, true);
+  assert.equal(app.get('target-section-1').disabled, true);
+  assert.equal(app.get('target-section-2').disabled, true);
+  await app.get('rewrite').click();
   await app.advance(650);
   assert.equal(app.requests.filter(r => r.url === '/api/rewrite').length, 0);
-  assert.match(app.get('rewrite-status').textContent, /all sections.*kept or locked/i);
+  assert.match(app.get('rewrite-status').textContent, /all sections.*locked/i);
   assert.doesNotMatch(app.get('rewrite-status').textContent, /will start|requesting/i);
   await app.get('rewrite').click();
-  assert.match(app.get('rewrite-status').textContent, /all sections.*kept or locked/i);
+  assert.match(app.get('rewrite-status').textContent, /all sections.*locked/i);
 });
 
-test('releasing kept wording beside a slider enables the next automatic rewrite without accepting its pending text', async () => {
-  const app = await keptReview();
+test('unlocking beside a slider enables the next target rewrite without accepting its pending text', async () => {
+  const app = await lockedReview();
   const before = app.project();
-  app.document.querySelector('[data-release-wording="section-1"]').click();
+  app.document.querySelector('[data-lock="section-1"]').click();
   const released = app.project();
-  assert.equal(released.sections[0].kept, false);
+  assert.equal(released.sections[0].locked, false);
   assert.equal(released.sections[0].text, before.sections[0].text);
   assert.deepEqual(released.draft, before.draft);
+  app.get('total-number').value = '700'; app.get('total-number').fire('change');
   await app.advance(650);
   const request = app.requests.find(r => r.url === '/api/rewrite');
   assert.equal(JSON.parse(request.body).sections[0].locked, false);
@@ -711,7 +757,7 @@ test('matching the total still exposes incorrect section proportions and protect
   assert.match(app.get('working-count').textContent, /100 \/ 100/);
   assert.match(app.get('budget-status').textContent, /2 sections off target/);
   assert.match(app.get('meta-section-1').textContent, /50.0% target \/ 90.0% actual/);
-  const protectedApp = await keptReview();
+  const protectedApp = await lockedReview();
   const protectedBefore = protectedApp.project().draft.sections[0].text;
   protectedApp.respond(async options => response({ sections: JSON.parse(options.body).sections.filter(s => !s.locked).map(s => ({ id: s.id, text: 'method '.repeat(s.target) })) }));
   await protectedApp.get('rewrite').click();

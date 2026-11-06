@@ -38,11 +38,17 @@ test('restore stages reviewable content, permits an above-target preview and pre
   assert.ok(D.counts(state).working > state.budget);
   assert.ok(D.counts(D.acceptAll(state)).accepted > state.budget, 'target deviation does not prevent an explicit editorial acceptance');
   assert.equal(state.shelf.length, 0);
-  assert.equal(state.sections[0].kept, true);
+  assert.equal(state.sections[0].kept, false, 'restoring shelved wording does not implicitly keep the destination section');
   const restored = D.pending(state).find(change => change.sectionId === 'section-1' && change.type === 'insert');
   state = D.decide(state, restored.sectionId, restored.index, 'reject');
   assert.equal(state.shelf.length, 1, 'declining restoration keeps its wording available again');
   assert.equal(state.sections[0].text, 'word '.repeat(50));
+  const revised = D.stage(state, [
+    { id: 'section-1', text: 'Rewrite the restored section.' },
+    { id: 'section-2', text: state.sections[1].text }
+  ]);
+  assert.equal(revised.sections[0].text, 'word '.repeat(50), 'restored and rejected wording remains only a proposal until accepted');
+  assert.equal(D.workingText(revised, 'section-1'), 'Rewrite the restored section.');
 });
 
 test('restoration can target an existing section after the original is removed; locks and stale IDs fail atomically', () => {
@@ -74,7 +80,7 @@ test('bulk decisions collect only omitted content and bound shelf imports withou
     assert.throws(() => D.validate({ ...accepted, shelf }));
   }
   const full = { ...accepted, shelf: Array.from({ length: 200 }, (_, i) => ({ ...item, id: `shelf-${i + 1}`, text: `Item ${i}` })) };
-  const staging = D.stage(D.updateSection(full, 'section-1', { kept: false }), [{ id: 'section-1', text: '' }]);
+  const staging = D.stage(full, [{ id: 'section-1', text: '' }, { id: 'section-2', text: full.sections[1].text }]);
   const before = D.serialize(staging);
   assert.throws(() => D.acceptAll(staging), /at most 200/);
   assert.equal(D.serialize(staging), before, 'a full shelf cannot partially apply a review decision');

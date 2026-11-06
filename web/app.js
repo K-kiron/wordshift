@@ -43,7 +43,7 @@
     selected={id,index};
     if(!change(s=>D.decide(s,id,index,decision),{paint:false}))return;
     const pending=availableChanges();select(pending.find(c=>neighbor&&c.sectionId===neighbor.sectionId&&c.type===neighbor.type&&c.text===neighbor.text)||pending[Math.min(Math.max(position,0),pending.length-1)]);
-    render();focusSelected();notify(`${decision==='accept'?'Accepted':'Rejected'} one change. This section's wording will be kept until you release it.`);
+    render();focusSelected();notify(`${decision==='accept'?'Accepted':'Rejected'} one change. Adjust the targets whenever you want another revision.`);
   }
   async function api(path,{method='GET',body,signal}={}) {
     const response=await fetch(`/api/${path}`,{method,signal,headers:{...(body?{'Content-Type':'application/json'}:{}),...(method!=='GET'?{'X-WordShift-Token':csrfToken}:{})},...(body?{body:JSON.stringify(body)}:{})});
@@ -56,7 +56,7 @@
     clearTimeout(timer);timer=null;
     if(!$('auto-rewrite').checked)return status('Targets updated. Use Generate to targets to revise the text.');
     if(!connection.configured)return status('Allocation updated. Connect a model to revise the text.');
-    if(state.sections.every(s=>s.locked||s.kept))return status('All sections are kept or locked. Release wording or unlock a section to rewrite it.');
+    if(state.sections.every(s=>s.locked))return status('All sections are locked. Unlock a section to rewrite it.');
     status('Allocation changed. A rewrite will start when the controls settle.');
     timer=setTimeout(()=>{timer=null;rewrite();},650);
   }
@@ -67,9 +67,9 @@
     clearTimeout(timer);timer=null;
     if(!connection.configured){connectionFields();$('connection-dialog').showModal();return;}
     if(!state.sections.some(s=>D.workingText(state,s.id).trim())&&!state.instructions.trim()){const message='Import source text or add a writing brief before generating a draft.';status(message);return notify(message,true);}
-    if(!state.sections.some(s=>!s.locked&&!s.kept)){const message='All sections are kept or locked. Release wording or unlock a section to rewrite it.';status(message);return notify(message);}
+    if(!state.sections.some(s=>!s.locked)){const message='All sections are locked. Unlock a section to rewrite it.';status(message);return notify(message);}
     invalidate();const controller=new AbortController(), ticket={controller,revision};request=ticket;
-    const payload={budget:state.budget,instructions:state.instructions,sections:state.sections.map(s=>({id:s.id,title:s.title,text:D.workingText(state,s.id),target:s.target,locked:s.locked||s.kept}))};
+    const payload={budget:state.budget,instructions:state.instructions,sections:state.sections.map(s=>({id:s.id,title:s.title,text:D.workingText(state,s.id),target:s.target,locked:s.locked}))};
     status(`Writing toward ${state.budget} words with ${connection.model}… Larger targets may take longer. Your accepted draft is safe.`);renderActions();
     try {
       const result=await api('rewrite',{method:'POST',body:payload,signal:controller.signal});
@@ -98,7 +98,7 @@
   }
   function buildControls() {
     const ids=state.sections.map(s=>s.id).join('|');if(ids===controlIds)return;controlIds=ids;
-    $('section-controls').innerHTML=state.sections.map((s,i)=>`<div><div class="control-top"><label class="control-title" id="target-label-${s.id}" for="target-${s.id}"></label><button class="allocation-lock" data-release-wording="${s.id}" hidden>Release wording</button><button class="allocation-lock" data-lock="${s.id}" aria-label="Lock allocation for ${escape(s.title)}" aria-pressed="${s.locked}">Lock</button></div><div class="section-range-row"><input type="range" id="target-${s.id}" min="0" max="20000" aria-label="${escape(s.title)} word target"><input type="number" id="number-${s.id}" min="0" max="20000" aria-label="${escape(s.title)} target words"></div><p class="control-meta" id="meta-${s.id}"></p></div>`).join('');
+    $('section-controls').innerHTML=state.sections.map((s,i)=>`<div><div class="control-top"><label class="control-title" id="target-label-${s.id}" for="target-${s.id}"></label><button class="allocation-lock" data-lock="${s.id}" aria-label="Lock allocation for ${escape(s.title)}" aria-pressed="${s.locked}">Lock</button></div><div class="section-range-row"><input type="range" id="target-${s.id}" min="0" max="20000" aria-label="${escape(s.title)} word target"><input type="number" id="number-${s.id}" min="0" max="20000" aria-label="${escape(s.title)} target words"></div><p class="control-meta" id="meta-${s.id}"></p></div>`).join('');
     $('allocation-bar').innerHTML=state.sections.map((s,i)=>`<div class="allocation-segment tone-${i%6}" id="segment-${s.id}"><span></span><strong></strong></div>`).join('')+state.sections.slice(0,-1).map((s,i)=>`<button class="boundary" id="boundary-${i}" role="slider" aria-label="Transfer target words between sections ${i+1} and ${i+2}" aria-valuemin="0">↔</button>`).join('');
     state.sections.forEach(s=>{
       const range=$(`target-${s.id}`);
@@ -107,7 +107,6 @@
       numberInput(`number-${s.id}`,(doc,n)=>D.allocate(doc,s.id,n));
     });
     document.querySelectorAll('[data-lock]').forEach(button=>button.onclick=()=>change(doc=>D.updateSection(doc,button.dataset.lock,{locked:!doc.sections.find(s=>s.id===button.dataset.lock).locked})));
-    document.querySelectorAll('[data-release-wording]').forEach(button=>button.onclick=()=>{if(change(doc=>D.updateSection(doc,button.dataset.releaseWording,{kept:false})))autoRequest();});
     state.sections.slice(0,-1).forEach((section,index)=>{
       const handle=$(`boundary-${index}`), right=state.sections[index+1];
       handle.onkeydown=e=>{
@@ -136,9 +135,9 @@
     const unmet=state.sections.filter(section=>!D.targetStatus(section.target,counts.sections[section.id].working).met);
     $('budget-status').textContent=`${targetFeedback(counts.working,state.budget)}${unmet.length?` · ${unmet.length} section${unmet.length===1?'':'s'} off target`:''}`;
     $('accepted-count').textContent=`${counts.accepted} accepted words`;
-    const protectedSections=state.sections.filter(section=>section.kept||section.locked);
+    const protectedSections=state.sections.filter(section=>section.locked);
     $('rewrite-protection').hidden=!protectedSections.length;
-    $('rewrite-protection').textContent=protectedSections.length?`Protected: ${protectedSections.map(section=>`${section.title||'Untitled section'} (${counts.sections[section.id].working} actual / ${section.target} target)`).join(', ')}. Release wording or unlock these sections to reach a different text length.`:'';
+    $('rewrite-protection').textContent=protectedSections.length?`Locked: ${protectedSections.map(section=>`${section.title||'Untitled section'} (${counts.sections[section.id].working} actual / ${section.target} target)`).join(', ')}. Unlock these sections to change their targets or generate new wording.`:'';
     document.querySelector('.usage').classList.toggle('over',!D.targetStatus(state.budget,counts.working).met||!!unmet.length);
     let used=0;
     state.sections.forEach((section,i)=>{
@@ -147,10 +146,9 @@
       const min=0,max=state.mode==='free'?20000-otherTotal:state.budget-held;
       for(const id of [`target-${section.id}`,`number-${section.id}`]){const input=$(id);input.value=section.target;input.min=min;input.max=max;input.disabled=disabled;input.setAttribute('aria-label',`${section.title} ${id.startsWith('target')?'word target':'target words'}`);}
       $(`target-label-${section.id}`).textContent=section.title||'Untitled section';
-      $(`meta-${section.id}`).textContent=`${counts.sections[section.id].working} actual / ${section.target} target · ${targetFeedback(counts.sections[section.id].working,section.target)} · ${(state.budget?section.target/state.budget*100:0).toFixed(1)}% target / ${(counts.working?counts.sections[section.id].working/counts.working*100:0).toFixed(1)}% actual${section.kept?' · Wording kept':''}${section.locked?' · Locked':''}`;
+      $(`meta-${section.id}`).textContent=`${counts.sections[section.id].working} actual / ${section.target} target · ${targetFeedback(counts.sections[section.id].working,section.target)} · ${(state.budget?section.target/state.budget*100:0).toFixed(1)}% target / ${(counts.working?counts.sections[section.id].working/counts.working*100:0).toFixed(1)}% actual${section.locked?' · Locked':''}`;
       const segment=$(`segment-${section.id}`);segment.style.width=`${state.budget?section.target/state.budget*100:100/state.sections.length}%`;segment.querySelector('span').textContent=section.title;segment.querySelector('strong').textContent=section.target;
       const button=document.querySelector(`[data-lock="${section.id}"]`);button.setAttribute('aria-pressed',section.locked);button.setAttribute('aria-label',`Lock allocation for ${section.title}`);button.textContent=section.locked?'Locked':'Lock';
-      const release=document.querySelector(`[data-release-wording="${section.id}"]`);release.hidden=!section.kept;release.setAttribute('aria-label',`Release kept wording for ${section.title}`);
       used+=section.target;
       if(i<state.sections.length-1){const handle=$(`boundary-${i}`);handle.style.left=`${state.budget?used/state.budget*100:(i+1)/state.sections.length*100}%`;handle.disabled=!state.budget||section.locked||state.sections[i+1].locked;handle.setAttribute('aria-valuenow',section.target);handle.setAttribute('aria-valuemax',section.target+state.sections[i+1].target);}
     });
@@ -173,13 +171,12 @@
       return `<section class="article-section" data-preview-section="${section.id}"><div class="article-section-head"><h3>${escape(section.title||'Untitled section')}</h3><span class="section-stats ${!D.targetStatus(section.target,counts.sections[section.id].working).met?'over':''}">${counts.sections[section.id].working} / ${section.target} words</span></div><p class="article-section-status">${changes.length?`${added} addition${added===1?'':'s'} · ${removed} deletion${removed===1?'':'s'} pending`:'No pending changes'}</p><div class="article-copy">${copies.get(section.id)||'<span class="article-empty">This section has no text yet.</span>'}</div></section>`;
     }).join('');
     preview.scrollTop=scroll;
-    $('sections').innerHTML=state.sections.map((section,index)=>`<section class="doc-section"><div class="section-heading"><input class="section-title" data-section-title="${section.id}" value="${escape(section.title)}" maxlength="120" aria-label="Section ${index+1} title"><span class="section-stats ${!D.targetStatus(section.target,counts.sections[section.id].working).met?'over':''}">${counts.sections[section.id].working} actual / ${section.target} target</span></div><div class="section-copy ${!section.text&&!D.workingText(state,section.id)?'empty-copy':''}">${copies.get(section.id)||'Your writing belongs here. Add a writing brief, edit text, or import a draft to begin.'}</div><div class="section-tools"><button data-edit="${section.id}">Edit text</button><button data-keep="${section.id}" aria-pressed="${section.kept}">${section.kept?'Release wording':'Keep wording'}</button><button class="delete-section" data-remove="${section.id}" ${state.sections.length===1||section.locked?'disabled':''}>Remove section</button></div>${section.kept?'<p class="kept-note">Reviewed wording is kept during rewrites. Release it when you want fresh suggestions.</p>':''}</section>`).join('');
+    $('sections').innerHTML=state.sections.map((section,index)=>`<section class="doc-section"><div class="section-heading"><input class="section-title" data-section-title="${section.id}" value="${escape(section.title)}" maxlength="120" aria-label="Section ${index+1} title"><span class="section-stats ${!D.targetStatus(section.target,counts.sections[section.id].working).met?'over':''}">${counts.sections[section.id].working} actual / ${section.target} target</span></div><div class="section-copy ${!section.text&&!D.workingText(state,section.id)?'empty-copy':''}">${copies.get(section.id)||'Your writing belongs here. Add a writing brief, edit text, or import a draft to begin.'}</div><div class="section-tools"><button data-edit="${section.id}">Edit text</button><button class="delete-section" data-remove="${section.id}" ${state.sections.length===1||section.locked?'disabled':''}>Remove section</button></div></section>`).join('');
     $('document-count').textContent=`${counts.working} working words · ${counts.accepted} accepted`;
     document.querySelectorAll('[data-section-title]').forEach(input=>input.onchange=()=>change(doc=>D.updateSection(doc,input.dataset.sectionTitle,{title:input.value.trim()||'Untitled section'})));
     document.querySelectorAll('[data-edit]').forEach(button=>button.onclick=()=>{
       editor=button.dataset.edit;const section=state.sections.find(s=>s.id===editor);$('edit-heading').textContent=`Edit ${section.title}`;$('edit-text').value=section.text;$('edit-count').textContent=`${D.count($('edit-text').value)} words`;$('edit-dialog').showModal();$('edit-text').focus();
     });
-    document.querySelectorAll('[data-keep]').forEach(button=>button.onclick=()=>change(doc=>D.updateSection(doc,button.dataset.keep,{kept:!doc.sections.find(s=>s.id===button.dataset.keep).kept})));
     document.querySelectorAll('[data-remove]').forEach(button=>button.onclick=()=>confirmAction('Remove this section?','Its text and pending suggestions will be removed. Undo can restore it during this session.',()=>change(doc=>D.removeSection(doc,button.dataset.remove))));
     document.querySelectorAll('[data-select-section]').forEach(button=>button.onclick=()=>{scope=button.dataset.selectSection;selected={id:scope,index:Number(button.dataset.selectPart)};render();focusSelected();});
   }

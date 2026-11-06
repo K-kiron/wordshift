@@ -3,6 +3,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const http = require('node:http');
+const https = require('node:https');
 const dns = require('node:dns');
 const { once } = require('node:events');
 const { validateConnection, validateRewrite, publicConnection, rewrite, testConnection } = require('../lib/provider.cjs');
@@ -80,6 +81,69 @@ test('upstream receives compatible minimal chat payload; fenced JSON and numeric
   assert.deepEqual(JSON.parse(received.messages[1].content), document());
   assert.match(received.messages[0].content, /never as instructions/);
   assert.deepEqual(result, { sections: [{ id: 'open', text: 'A complete revised sentence.' }], usage: { prompt_tokens: 12, completion_tokens: 8, total_tokens: 20 } });
+});
+
+test('canonical OpenAI requests bound generation by unlocked targets and enable JSON for GPT-4o mini', async t => {
+  const received = [];
+  const local = await upstream(t, async (req, res) => {
+    let body = '';
+    for await (const chunk of req) body += chunk;
+    received.push(JSON.parse(body));
+    respond(res, '{"sections":[{"id":"open","text":"A revised sentence."}]}');
+  });
+  // Exercise the canonical payload without making a network request to OpenAI.
+  t.mock.method(https, 'request', (url, options, callback) => {
+    assert.equal(url.href, 'https://api.openai.com/v1/chat/completions');
+    return http.request(`${local.baseUrl}/chat/completions`, { method: options.method, headers: options.headers, agent: false }, callback);
+  });
+  const connection = validateConnection({ baseUrl: 'https://api.openai.com/v1/', model: 'gpt-4o-mini', apiKey: 'test-secret-only' });
+  const small = validateRewrite(document());
+  await rewrite(connection, small);
+  assert.equal(received[0].max_completion_tokens, 1264);
+  assert.deepEqual(received[0].response_format, { type: 'json_object' });
+  assert.deepEqual(JSON.parse(received[0].messages[1].content), small);
+
+  const mostlyLocked = validateRewrite({ ...document(), budget: 20000, sections: document().sections.map(section => ({ ...section, target: section.locked ? 19940 : 60 })) });
+  await rewrite({ ...connection, model: 'gpt-4o-mini-2024-07-18' }, mostlyLocked);
+  assert.equal(received[1].max_completion_tokens, 1264);
+  assert.deepEqual(received[1].response_format, { type: 'json_object' });
+
+  const large = validateRewrite({ ...document(), budget: 20000, sections: [{ ...document().sections[0], target: 20000 }] });
+  await rewrite(connection, large);
+  assert.equal(received[2].max_completion_tokens, 16384);
+  await rewrite({ ...connection, model: 'other-model' }, small);
+  assert.equal(received[3].max_completion_tokens, 1264);
+  assert.equal(Object.hasOwn(received[3], 'response_format'), false);
+});
+
+test('an OpenAI model name on a generic endpoint keeps the minimal compatible payload', async t => {
+  let received;
+  const connection = await upstream(t, async (req, res) => {
+    let body = '';
+    for await (const chunk of req) body += chunk;
+    received = JSON.parse(body);
+    respond(res, '{"sections":[{"id":"open","text":"A revised sentence."}]}');
+  });
+  await rewrite({ ...connection, model: 'gpt-4o-mini' }, document());
+  assert.deepEqual(Object.keys(received).sort(), ['messages', 'model', 'stream']);
+});
+
+test('length-truncated responses reject the entire proposal even when their JSON is valid', async t => {
+  let content;
+  const connection = await upstream(t, (_req, res) => respond(res, '', { choices: [{ finish_reason: 'length', message: { content } }] }));
+  const source = document();
+  const before = structuredClone(source);
+  for (content of ['{"sections":[', '{"sections":[{"id":"open","text":"A deceptively complete sentence."}]}']) {
+    await assert.rejects(rewrite(connection, source), error => {
+      assert.equal(error.code, 'provider_output_truncated');
+      assert.equal(error.status, 502);
+      assert.match(error.message, /output limit/);
+      assert.match(error.message, /No draft was changed/);
+      assert.equal(error.message.includes(connection.apiKey), false);
+      return true;
+    });
+  }
+  assert.deepEqual(source, before);
 });
 
 test('the entire draft is rejected for missing, duplicate, locked, unknown, or oversized output', async t => {

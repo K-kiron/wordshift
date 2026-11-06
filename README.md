@@ -22,7 +22,7 @@ Open **Connect a model** and configure your provider:
 | Model ID | The exact model identifier supplied by your provider. |
 | API key | Your provider key. A loopback provider using HTTP may allow a blank key. |
 
-Use **Test connection**, then **Save connection**. A running compatible provider, with credentials where required, is needed to generate prose; provider calls may incur charges. The default local address serves one user on the same computer. This prototype is not ready for shared hosting or production deployment.
+Use **Test connection**, then **Save connection**. Testing checks the entered settings without replacing the active connection; only Save applies them. A running compatible provider, with credentials where required, is needed to generate prose; provider calls may incur charges. The default local address serves one user on the same computer. This prototype is not ready for shared hosting or production deployment.
 
 The local server forwards requests using the provider's [chat completions interface](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create). Compatible providers can differ in supported models and response formats. The connection check uses the provider's models endpoint where supported; a successful check does not guarantee that every model can complete a rewrite.
 
@@ -33,10 +33,13 @@ The local server forwards requests using the provider's [chat completions interf
 3. Request a rewrite explicitly, or enable automatic requests after allocation changes. Automatic requests wait until a drag finishes or changes settle. Superseded requests are cancelled and stale results are discarded.
 4. Inspect the proposed changes. Accept or reject individual fragments, or resolve the remaining proposal together. Returned text is validated and shown for review; it never replaces the draft automatically. A provider error leaves the draft intact.
 5. A section with a review decision keeps its exact wording during later rewrites. Explicitly release that protection when you want to rewrite it again. Export text for a readable copy or project JSON to preserve the editable workspace.
+6. Open **Shelf** to revisit accepted deletions and rejected additions. **Restore to preview** appends the exact omitted wording to the chosen unlocked section as a new suggestion. Review it before accepting; restoration can exceed the word budget while you make room elsewhere. Removing a shelf item or restoring it can be undone during the session. The shelf autosaves and travels with project exports, including projects whose original sections have been removed.
 
 Counts recognize words across Unicode scripts. They are approximate editorial counts, not provider tokens or a guarantee of a model's output length. Requested allocations guide the rewrite; check the reported counts and review the wording before accepting it.
 
-The workspace supports 1–12 sections, total budgets of 50–20,000 words, and up to 100,000 text characters on each side of a comparison. Markdown import recognizes `#` through `######` headings; it does not render full Markdown or import PDF/Word files. Large replacement spans use coarser review fragments to keep comparisons responsive.
+The workspace supports 1–12 sections, total budgets of 50–20,000 words, and up to 100,000 text characters on each side of a comparison. The shelf holds up to 200 items and 100,000 characters; remove an item or export a backup before making more decisions if it fills up. Markdown import recognizes `#` through `######` headings; it does not render full Markdown or import PDF/Word files. Large replacement spans use coarser review fragments to keep comparisons responsive.
+
+For a low-cost first check, OpenAI's `gpt-4o-mini` can revise a short imported draft. Requests to `https://api.openai.com/v1` have a finite completion-token limit based on unlocked section targets, capped at 16,384 tokens. GPT-4o mini also uses JSON mode. A truncated response produces an error and leaves both accepted text and pending suggestions intact; reduce the unlocked targets before retrying. Other compatible providers retain their own generation defaults. Token limits do not enforce a dollar budget: monitor your provider's usage and remaining credits, and keep automatic rewriting off until you want repeated requests.
 
 ## Your text and credentials
 

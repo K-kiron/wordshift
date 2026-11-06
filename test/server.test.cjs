@@ -121,6 +121,20 @@ test('provider error JSON and partial or locked responses do not escape the API'
   assert.equal(Object.hasOwn(invalid.data, 'sections'), false);
 });
 
+test('a token-limited provider response returns an actionable error without exposing a partial proposal', async t => {
+  const { api, connection } = await setup(t, {}, (_req, res) => {
+    res.end(JSON.stringify({ choices: [{ finish_reason: 'length', message: { content: '{"sections":[{"id":"edit","text":"A partial proposal."}]}' } }] }));
+  });
+  await api('/api/connection', { method: 'PUT', body: connection });
+  const result = await api('/api/rewrite', { body: doc });
+  assert.equal(result.status, 502);
+  assert.equal(result.data.error.code, 'provider_output_truncated');
+  assert.match(result.data.error.message, /No draft was changed/);
+  assert.equal(Object.hasOwn(result.data, 'sections'), false);
+  assert.equal(JSON.stringify(result.data).includes('A partial proposal.'), false);
+  assert.equal(doc.sections[0].text, 'Original source.');
+});
+
 test('disconnecting a client cancels the upstream request', async t => {
   let notifyStarted;
   let notifyClosed;
@@ -167,4 +181,29 @@ test('static allowlist, redirect, security headers, and API no-store protect loc
   const apiResponse = await fetch(`${baseUrl}/api/session`);
   assert.equal(apiResponse.headers.get('x-content-type-options'), 'nosniff');
   assert.equal(apiResponse.headers.get('cache-control'), 'no-store');
+});
+
+test('candidate checks are request-only and preserve the active credential', async t => {
+  const authorizations = [];
+  let fail = false;
+  const { api, connection, baseUrl } = await setup(t, {}, (req, res) => {
+    authorizations.push(req.headers.authorization);
+    if (fail) { res.writeHead(401); res.end('Unavailable'); return; }
+    res.end(JSON.stringify({ data: [{ id: 'candidate-model' }, { id: 'test-model' }] }));
+  });
+  const candidate = { ...connection, model: 'candidate-model', apiKey: 'candidate-test-key' };
+  assert.equal((await api('/api/connection/test', { body: candidate })).status, 200);
+  assert.equal((await fetch(`${baseUrl}/api/session`).then(res => res.json())).connection.configured, false);
+  await api('/api/connection', { method: 'PUT', body: connection });
+  assert.equal((await api('/api/connection/test', { body: candidate })).status, 200);
+  assert.equal(authorizations.at(-1), 'Bearer candidate-test-key');
+  fail = true;
+  assert.equal((await api('/api/connection/test', { body: candidate })).status, 401);
+  fail = false;
+  assert.equal((await fetch(`${baseUrl}/api/session`).then(res => res.json())).connection.model, connection.model);
+  assert.equal((await api('/api/connection/test')).status, 200);
+  assert.equal(authorizations.at(-1), `Bearer ${connection.apiKey}`);
+  assert.equal((await api('/api/connection/test', { body: { baseUrl: connection.baseUrl, model: 'candidate-model' } })).status, 200);
+  assert.equal(authorizations.at(-1), `Bearer ${connection.apiKey}`);
+  assert.equal((await api('/api/connection/test', { body: { ...candidate, baseUrl: 'http://external.example' } })).status, 400);
 });

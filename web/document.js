@@ -2,7 +2,7 @@
   'use strict';
   const review = root.WordShiftReview || (typeof module !== 'undefined' && module.exports ? require('./review.js') : null);
   const segmenter = new Intl.Segmenter(undefined, { granularity: 'word' });
-  const LIMITS = { sections: 12, characters: 100000, budget: 20000 };
+  const LIMITS = { sections: 12, characters: 100000, budget: 20000, shelf: 200 };
 
   function string(value, name, max) {
     if (typeof value !== 'string' || value.length > max) throw new TypeError(`${name} must be text of at most ${max} characters.`);
@@ -22,13 +22,13 @@
     return words;
   }
   function create() {
-    return { version: 1, title: 'Untitled document', instructions: '', budget: 500, mode: 'fixed', sections: [{ id: 'section-1', title: 'Draft', text: '', target: 500, locked: false, kept: false }], draft: null };
+    return { version: 1, title: 'Untitled document', instructions: '', budget: 500, mode: 'fixed', sections: [{ id: 'section-1', title: 'Draft', text: '', target: 500, locked: false, kept: false }], draft: null, shelf: [] };
   }
   function validate(raw) {
     object(raw);
     if (raw.version !== 1) throw new TypeError('Unsupported document version.');
     if (raw.mode !== 'fixed' && raw.mode !== 'free') throw new TypeError('Mode must be fixed or free.');
-    const state = { version: 1, title: string(raw.title, 'Title', 120), instructions: string(raw.instructions, 'Instructions', 4000), budget: integer(raw.budget, 'Budget', 50, LIMITS.budget), mode: raw.mode, sections: [], draft: null };
+    const state = { version: 1, title: string(raw.title, 'Title', 120), instructions: string(raw.instructions, 'Instructions', 4000), budget: integer(raw.budget, 'Budget', 50, LIMITS.budget), mode: raw.mode, sections: [], draft: null, shelf: [] };
     if (!Array.isArray(raw.sections) || !raw.sections.length || raw.sections.length > LIMITS.sections) throw new RangeError('A document needs 1–12 sections.');
     const ids = new Set();
     state.sections = raw.sections.map(section => {
@@ -54,6 +54,18 @@
     const accepted = state.sections.reduce((sum, section) => sum + section.text.length, 0);
     const working = state.sections.reduce((sum, section) => sum + textFor(state, section).length, 0);
     if (accepted > LIMITS.characters || working > LIMITS.characters) throw new RangeError('Document text must be at most 100000 characters on each side.');
+    if (raw.shelf !== undefined) {
+      if (!Array.isArray(raw.shelf) || raw.shelf.length > LIMITS.shelf) throw new RangeError('The shelf can hold at most 200 items. Remove a shelf item before saving more.');
+      const shelfIds = new Set();
+      state.shelf = raw.shelf.map(item => {
+        object(item);
+        if (typeof item.id !== 'string' || !/^shelf-[1-9]\d{0,8}$/.test(item.id) || shelfIds.has(item.id)) throw new TypeError('Invalid or duplicate shelf ID.');
+        shelfIds.add(item.id);
+        if (typeof item.sectionId !== 'string' || !/^section-[1-9]\d{0,8}$/.test(item.sectionId)) throw new TypeError('Invalid shelf section ID.');
+        return { id: item.id, sectionId: item.sectionId, sectionTitle: string(item.sectionTitle, 'Shelf section title', 120), text: string(item.text, 'Shelf text', LIMITS.characters) };
+      });
+      if (state.shelf.reduce((sum, item) => sum + item.text.length, 0) > LIMITS.characters) throw new RangeError('The shelf can hold at most 100000 characters. Remove a shelf item before saving more.');
+    }
     return state;
   }
   function sectionFor(state, id) {
@@ -162,7 +174,9 @@
   }
   function decide(raw, id, index, decision) {
     const state = validate(raw), section = sectionFor(state, id);
+    const fragment = review.changes(section.text, textFor(state, section)).find(item => item.index === index);
     const result = review.decide(section.text, textFor(state, section), index, decision);
+    if ((fragment.type === 'delete' && decision === 'accept') || (fragment.type === 'insert' && decision === 'reject')) shelve(state, section, fragment.text);
     section.text = result.before;
     section.kept = true;
     proposal(state, id, result.after);
@@ -172,6 +186,7 @@
     const state = validate(raw);
     if (counts(state).working > state.budget) throw new RangeError('The working draft exceeds the word budget.');
     for (const section of state.sections) {
+      for (const fragment of review.changes(section.text, textFor(state, section))) if (fragment.type === 'delete') shelve(state, section, fragment.text);
       if (section.text !== textFor(state, section)) section.kept = true;
       section.text = textFor(state, section);
     }
@@ -180,8 +195,35 @@
   }
   function rejectAll(raw) {
     const state = validate(raw);
-    for (const proposal of state.draft?.sections || []) sectionFor(state, proposal.id).kept = true;
+    for (const proposal of state.draft?.sections || []) {
+      const section = sectionFor(state, proposal.id);
+      for (const fragment of review.changes(section.text, proposal.text)) if (fragment.type === 'insert') shelve(state, section, fragment.text);
+      section.kept = true;
+    }
     state.draft = null;
+    return validate(state);
+  }
+  function shelve(state, section, text) {
+    if (!text.trim() || state.shelf.some(item => item.sectionId === section.id && item.text === text)) return;
+    let number = 1;
+    while (state.shelf.some(item => item.id === `shelf-${number}`)) number++;
+    state.shelf.push({ id: `shelf-${number}`, sectionId: section.id, sectionTitle: section.title, text });
+  }
+  function restore(raw, shelfId, sectionId) {
+    const state = validate(raw), item = state.shelf.find(item => item.id === shelfId);
+    if (!item) throw new RangeError('This shelf item is no longer available.');
+    const section = sectionFor(state, sectionId || item.sectionId);
+    if (section.locked) throw new RangeError('Unlock the destination section before restoring content.');
+    const current = textFor(state, section);
+    proposal(state, section.id, current + (current && !/\n\n$/.test(current) ? '\n\n' : '') + item.text);
+    section.kept = true;
+    state.shelf = state.shelf.filter(entry => entry.id !== shelfId);
+    return validate(state);
+  }
+  function removeShelf(raw, shelfId) {
+    const state = validate(raw);
+    if (!state.shelf.some(item => item.id === shelfId)) throw new RangeError('This shelf item is no longer available.');
+    state.shelf = state.shelf.filter(item => item.id !== shelfId);
     return state;
   }
   function setText(raw, id, text) {
@@ -194,7 +236,7 @@
     const state = validate(raw);
     if (state.sections.length >= LIMITS.sections) throw new RangeError('A document can have at most 12 sections.');
     let number = 1;
-    while (state.sections.some(section => section.id === `section-${number}`)) number++;
+    while (state.sections.some(section => section.id === `section-${number}`) || state.shelf.some(item => item.sectionId === `section-${number}`)) number++;
     state.sections.push({ id: `section-${number}`, title, text: '', target: 0, locked: false, kept: false });
     return validate(state);
   }
@@ -226,7 +268,7 @@
   }
   function serialize(raw) { return JSON.stringify(validate(raw), null, 2); }
 
-  const api = { create, validate, count, counts, workingText, pending, setBudget, allocate, transfer, setMode, updateMeta, updateSection, stage, decide, acceptAll, rejectAll, setText, importText, addSection, removeSection, serialize };
+  const api = { create, validate, count, counts, workingText, pending, setBudget, allocate, transfer, setMode, updateMeta, updateSection, stage, decide, acceptAll, rejectAll, setText, importText, addSection, removeSection, serialize, restore, removeShelf };
   root.WordShiftDocument = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
 })(typeof globalThis !== 'undefined' ? globalThis : window);

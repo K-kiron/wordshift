@@ -57,7 +57,7 @@ class Element {
   }
   scrollIntoView() {}
   showModal() { this.open = true; }
-  close() { this.open = false; }
+  close() { this.open = false; this.fire('close'); }
   click() { if (!this.disabled) return this.fire('click'); }
   blur() { this.fire('blur'); }
   fire(name, event = {}) {
@@ -270,4 +270,153 @@ test('equivalent endpoint spelling with a blank key keeps the server-held creden
   await app.get('connection-form').fire('submit');
   const latest = app.requests.filter(r => r.url === '/api/connection').at(-1);
   assert.equal(Object.hasOwn(JSON.parse(latest.body), 'apiKey'), false, 'canonical-equivalent URLs must not replace an existing key with an empty string');
+});
+
+test('shelf omissions survive reload, restore as reviewable suggestions, and Undo restores the shelf', async () => {
+  const app = await populated();
+  app.respond(async options => response({ sections: JSON.parse(options.body).sections.filter(s => !s.locked).map(s => ({ id: s.id, text: s.id === 'section-1' ? 'Café evidence.' : s.text })) }));
+  await app.get('rewrite').click();
+  app.get('accept-all').click();
+  const omitted = app.project();
+  assert.equal(omitted.shelf.length, 1);
+  assert.match(app.get('shelf-summary').textContent, /Shelf \(1\)/);
+  const restoredApp = await launch(new Map(app.storage));
+  const accepted = restoredApp.project().sections[0].text;
+  restoredApp.document.querySelector('[data-restore]').click();
+  const restored = restoredApp.project();
+  assert.equal(restored.sections[0].text, accepted, 'restoration cannot silently accept text');
+  assert.equal(restored.shelf.length, 0);
+  assert.ok(restored.draft.sections[0].text.includes(omitted.shelf[0].text));
+  assert.ok(restoredApp.document.querySelectorAll('[data-select-section]').every(button => !/[\r\n]/.test(button.textContent)), 'paragraph breaks belong to document flow rather than inside inline buttons');
+  assert.ok(restoredApp.document.querySelector('.section-copy').textContent.includes('\n\n'), 'the restored paragraph break is preserved');
+  assert.ok(restoredApp.document.querySelector('[data-decision="accept"]'));
+  restoredApp.get('undo').click();
+  assert.deepEqual(restoredApp.project(), omitted);
+  restoredApp.document.querySelector('[data-shelf-remove]').click();
+  assert.equal(restoredApp.project().shelf.length, 0);
+  restoredApp.get('undo').click();
+  assert.deepEqual(restoredApp.project(), omitted);
+});
+
+test('shelf renders prose safely and disables restore while every destination is locked', async () => {
+  const project = { ...require('../web/document.js').create(), shelf: [{ id: 'shelf-1', sectionId: 'section-1', sectionTitle: '<script>title</script>', text: '<img src=x onerror=alert(1)>' }] };
+  project.sections[0].locked = true;
+  const app = await launch(new Map([[STORAGE, JSON.stringify(project)]]));
+  assert.equal(app.get('shelf-items').querySelector('img'), null);
+  assert.equal(app.get('shelf-items').querySelector('script'), null);
+  assert.ok(app.get('shelf-items').textContent.includes(project.shelf[0].text));
+  assert.equal(app.document.querySelector('[data-restore]').disabled, true);
+});
+
+test('range gestures cannot make Undo discard intervening prose', async () => {
+  for (const end of ['pointerup', 'pointercancel', 'blur', 'unrelated-edit']) {
+    const app = await launch(), range = app.get('total-range');
+    range.fire('pointerdown');
+    if (end !== 'unrelated-edit') range.fire(end);
+    app.edit('Manual writing must survive budget Undo.');
+    range.value = '750'; range.fire('input'); range.fire('change');
+    app.get('undo').click();
+    assert.equal(app.project().budget, 500, end);
+    assert.equal(app.project().sections[0].text, 'Manual writing must survive budget Undo.', end);
+  }
+  const app = await launch(), range = app.get('total-range');
+  range.value = '600'; range.fire('input');
+  app.edit('An edit before the range change event.');
+  range.value = '700'; range.fire('input'); range.fire('change');
+  app.get('undo').click();
+  assert.equal(app.project().budget, 600);
+  assert.equal(app.project().sections[0].text, 'An edit before the range change event.');
+});
+
+test('candidate checks never save settings, including failed checks', async () => {
+  const app = await populated(), original = app.context.fetch;
+  const puts = () => app.requests.filter(r => r.url === '/api/connection' && r.method === 'PUT');
+  const savedCount = puts().length;
+  app.get('connection-open').click(); app.get('model-id').value = 'candidate-model';
+  await app.get('test-connection').click();
+  const sent = app.requests.find(r => r.url === '/api/connection/test');
+  assert.equal(JSON.parse(sent.body).model, 'candidate-model');
+  assert.equal(Object.hasOwn(JSON.parse(sent.body), 'apiKey'), false);
+  assert.equal(puts().length, savedCount);
+  assert.equal(app.get('connection-label').textContent, 'fake-compatible-model');
+  app.context.fetch = async (url, options) => url === '/api/connection/test' ? response({ error: { message: 'Candidate unavailable' } }, false) : original(url, options);
+  await app.get('test-connection').click();
+  assert.match(app.get('connection-message').textContent, /Candidate unavailable/);
+  app.document.querySelector('[data-close="connection-dialog"]').click();
+  assert.equal(app.get('connection-label').textContent, 'fake-compatible-model');
+  assert.equal(puts().length, savedCount);
+});
+
+test('late connection checks cannot update closed or edited settings', async () => {
+  for (const action of ['close', 'edit']) {
+    const app = await populated(), original = app.context.fetch;
+    let complete, sent;
+    app.context.fetch = (url, options) => {
+      if (url !== '/api/connection/test') return original(url, options);
+      sent = options;
+      return new Promise(resolve => { complete = () => resolve(response({ modelFound: true })); });
+    };
+    app.get('connection-open').click();
+    const running = app.get('test-connection').click(); await flush();
+    if (action === 'close') app.document.querySelector('[data-close="connection-dialog"]').click();
+    else { app.get('model-id').value = 'newer-candidate'; app.get('model-id').fire('input'); }
+    const message = app.get('connection-message').textContent;
+    assert.equal(sent.signal.aborted, true);
+    complete(); await running;
+    assert.equal(app.get('connection-message').textContent, message);
+    assert.equal(app.get('test-connection').disabled, false);
+  }
+});
+
+test('file reads cannot overwrite newer files, typed prose, or a closed import', async () => {
+  for (const action of ['new-file', 'clear', 'typing', 'close']) {
+    const app = await launch(), input = app.get('import-file');
+    let complete;
+    input.files = [{ name: 'old.md', size: 50, text: () => new Promise(resolve => { complete = resolve; }) }];
+    const reading = input.fire('change');
+    if (action === 'new-file') {
+      input.files = [{ name: 'new.md', size: 50, text: async () => 'Latest writing.' }];
+      await input.fire('change');
+    } else if (action === 'clear') { input.files = []; await input.fire('change'); }
+    else if (action === 'typing') { app.get('import-text').value = 'Typed writing.'; app.get('import-text').fire('input'); }
+    else app.document.querySelector('[data-close="import-dialog"]').click();
+    const text = app.get('import-text').value, message = app.get('import-message').textContent;
+    complete('Stale file contents.'); await reading;
+    assert.equal(app.get('import-text').value, text, action);
+    assert.equal(app.get('import-message').textContent, message, action);
+  }
+});
+
+test('connection saves are serialized while a response is pending', async () => {
+  const app = await populated(), original = app.context.fetch;
+  let complete, writes = 0;
+  app.context.fetch = (url, options) => {
+    if (url !== '/api/connection' || options.method !== 'PUT') return original(url, options);
+    writes++;
+    return new Promise(resolve => { complete = () => original(url, options).then(resolve); });
+  };
+  app.get('connection-open').click(); app.get('model-id').value = 'next-model';
+  const saving = app.get('connection-form').fire('submit'); await flush();
+  assert.equal(app.get('disconnect').disabled, true);
+  assert.equal(app.get('test-connection').disabled, true);
+  assert.equal(app.get('model-id').disabled, true);
+  await app.get('connection-form').fire('submit');
+  assert.equal(writes, 1);
+  complete(); await saving;
+  assert.equal(app.get('connection-label').textContent, 'next-model');
+  assert.equal(app.get('disconnect').disabled, false);
+});
+
+test('import cannot submit the previous text while a selected file is loading', async () => {
+  const app = await launch(), input = app.get('import-file');
+  app.get('import-text').value = 'Previous text';
+  let complete;
+  input.files = [{ name: 'next.md', size: 30, text: () => new Promise(resolve => { complete = resolve; }) }];
+  const reading = input.fire('change');
+  app.get('import-form').fire('submit');
+  assert.equal(app.project().sections[0].text, '');
+  assert.match(app.get('import-message').textContent, /finish loading/);
+  complete('Selected file text'); await reading;
+  app.get('import-form').fire('submit');
+  assert.equal(app.project().sections[0].text, 'Selected file text');
 });

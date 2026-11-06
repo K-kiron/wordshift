@@ -96,12 +96,17 @@ function createServer({ rootDir = __dirname, providerTimeoutMs = 60000 } = {}) {
           json(res, 200, { connection: publicConnection(connection) });
           return;
         }
-        if (req.method === 'POST' && ['/api/connection/test', '/api/rewrite'].includes(pathname)) {
+        if (req.method === 'POST' && pathname === '/api/connection/test') {
+          const hasBody = req.headers['transfer-encoding'] !== undefined || Number(req.headers['content-length'] || 0) > 0;
+          const candidate = hasBody ? validateConnection(await readJson(req), connection) : connection;
+          if (!candidate) throw new ProviderError('connection_required', 'Connect a model before testing.', 409);
+          json(res, 200, await testConnection(candidate, options));
+          return;
+        }
+        if (req.method === 'POST' && pathname === '/api/rewrite') {
           if (!connection) throw new ProviderError('connection_required', 'Connect a model before rewriting or testing.', 409);
           const activeConnection = connection;
-          const result = pathname === '/api/rewrite'
-            ? await rewrite(activeConnection, validateRewrite(await readJson(req)), options)
-            : await testConnection(activeConnection, options);
+          const result = await rewrite(activeConnection, validateRewrite(await readJson(req)), options);
           json(res, 200, result);
           return;
         }

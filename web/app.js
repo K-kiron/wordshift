@@ -2,7 +2,7 @@
   'use strict';
   const D=WordShiftDocument, $=id=>document.getElementById(id), STORAGE='wordshift.workspace.v1', PREFS='wordshift.preferences.v1';
   const escape=value=>String(value).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-  let state=D.create(), history=[], scope='all', selected=null, editor=null, controlIds='', csrfToken='', connection={configured:false,hasKey:false}, request=null, revision=0, timer=null, gesture=null, recovery=null;
+  let state=D.create(), history=[], scope='all', selected=null, editor=null, controlIds='', csrfToken='', connection={configured:false,hasKey:false}, request=null, revision=0, timer=null, gesture=null, recovery=null, connectionBusy=false, connectionTest=null, importRevision=0, importLoading=false;
   const clone=value=>JSON.parse(JSON.stringify(value));
   const snapshot=()=>({state:clone(state),scope,selected:selected&&{...selected}});
   function remember(value=snapshot()) { history.push(value);if(history.length>50)history.shift(); }
@@ -19,6 +19,7 @@
   }
   function change(fn,{record=true,paint=true}={}) {
     try {
+      if(record&&gesture)endGesture();
       const next=D.validate(fn(state));
       if(JSON.stringify(next)===JSON.stringify(state))return false;
       if(record)remember();invalidate();state=next;save();if(paint)render();else renderActions();return true;
@@ -87,8 +88,9 @@
     $('section-controls').innerHTML=state.sections.map((s,i)=>`<div><div class="control-top"><label class="control-title" id="target-label-${s.id}" for="target-${s.id}"></label><button class="allocation-lock" data-lock="${s.id}" aria-label="Lock allocation for ${escape(s.title)}" aria-pressed="${s.locked}">Lock</button></div><div class="section-range-row"><input type="range" id="target-${s.id}" min="0" max="20000" aria-label="${escape(s.title)} word budget"><input type="number" id="number-${s.id}" min="0" max="20000" aria-label="${escape(s.title)} requested words"></div><p class="control-meta" id="meta-${s.id}"></p></div>`).join('');
     $('allocation-bar').innerHTML=state.sections.map((s,i)=>`<div class="allocation-segment tone-${i%6}" id="segment-${s.id}"><span></span><strong></strong></div>`).join('')+state.sections.slice(0,-1).map((s,i)=>`<button class="boundary" id="boundary-${i}" role="slider" aria-label="Transfer word budget between sections ${i+1} and ${i+2}" aria-valuemin="0">↔</button>`).join('');
     state.sections.forEach(s=>{
-      const range=$(`target-${s.id}`);range.onpointerdown=startGesture;
+      const range=$(`target-${s.id}`);
       range.oninput=()=>{startGesture();change(doc=>D.allocate(doc,s.id,Number(range.value)),{record:false});};range.onchange=endGesture;
+      range.onpointerup=endGesture;range.onpointercancel=endGesture;range.onblur=endGesture;
       numberInput(`number-${s.id}`,(doc,n)=>D.allocate(doc,s.id,n));
     });
     document.querySelectorAll('[data-lock]').forEach(button=>button.onclick=()=>change(doc=>D.updateSection(doc,button.dataset.lock,{locked:!doc.sections.find(s=>s.id===button.dataset.lock).locked})));
@@ -138,7 +140,7 @@
   function marked(section) {
     const current=D.workingText(state,section.id);
     if(!$('show-changes').checked)return escape(current);
-    return WordShiftDiff.diff(section.text,current).map((part,index)=>part.type==='equal'?escape(part.text):`<button class="inline-review" data-select-section="${section.id}" data-select-part="${index}" aria-pressed="${selected?.id===section.id&&selected.index===index}" aria-label="Review ${part.type==='insert'?'addition':'deletion'} in ${escape(section.title)}: ${escape(part.text.trim().slice(0,80)||'spacing change')}"><${part.type==='insert'?'ins':'del'} class="${part.type==='insert'?'diff-added':'diff-removed'}">${escape(part.text)}</${part.type==='insert'?'ins':'del'}></button>`).join('');
+    return WordShiftDiff.diff(section.text,current).map((part,index)=>part.type==='equal'?escape(part.text):part.text.split(/(\r\n|\r|\n)/).map(line=>/^[\r\n]*$/.test(line)?escape(line):`<button class="inline-review" data-select-section="${section.id}" data-select-part="${index}" aria-pressed="${selected?.id===section.id&&selected.index===index}" aria-label="Review ${part.type==='insert'?'addition':'deletion'} in ${escape(section.title)}: ${escape(part.text.trim().slice(0,80)||'spacing change')}"><${part.type==='insert'?'ins':'del'} class="${part.type==='insert'?'diff-added':'diff-removed'}">${escape(line)}</${part.type==='insert'?'ins':'del'}></button>`).join('')).join('');
   }
   function renderDocument(counts,pending) {
     if(document.activeElement!==$('document-title'))$('document-title').value=state.title;
@@ -160,22 +162,42 @@
     $('review-position').textContent=scoped.length?`${index+1} of ${scoped.length} changes`:(pending.length?'This section is reviewed. Choose another section.':'No pending changes. Your accepted text is up to date.');
     $('review-prev').disabled=index<=0;$('review-next').disabled=index>=scoped.length-1||!scoped.length;
     const scroll=$('change-review').scrollTop;
-    $('change-review').innerHTML=scoped.map(c=>`<article class="review-card ${isSelected(c)?'selected':''}" data-review-id="${c.sectionId}" data-review-index="${c.index}"><div class="review-card-head"><strong>${c.type==='insert'?'Addition +':'Deletion −'}${D.count(c.text)}w</strong><span>${escape(c.sectionTitle)}</span></div><p class="review-fragment"><${c.type==='insert'?'ins':'del'} class="${c.type==='insert'?'diff-added':'diff-removed'}">${escape(c.text.trim()?c.text:'[Spacing or line breaks]')}</${c.type==='insert'?'ins':'del'}></p><div class="review-actions"><button data-decision="accept" data-section="${c.sectionId}" data-part="${c.index}">Accept</button><button data-decision="reject" data-section="${c.sectionId}" data-part="${c.index}">Reject</button></div></article>`).join('')||'<p class="empty-review">Model suggestions appear here after a rewrite. Your original draft stays intact until you decide.</p>';
+    $('change-review').innerHTML=scoped.map(c=>`<article class="review-card ${isSelected(c)?'selected':''}" data-review-id="${c.sectionId}" data-review-index="${c.index}"><div class="review-card-head"><strong>${c.type==='insert'?'Addition +':'Deletion −'}${D.count(c.text)}w</strong><span>${escape(c.sectionTitle)}</span></div><p class="review-fragment"><${c.type==='insert'?'ins':'del'} class="${c.type==='insert'?'diff-added':'diff-removed'}">${escape(c.text.trim()||'[Spacing or line breaks]')}</${c.type==='insert'?'ins':'del'}></p><div class="review-actions"><button data-decision="accept" data-section="${c.sectionId}" data-part="${c.index}">Accept</button><button data-decision="reject" data-section="${c.sectionId}" data-part="${c.index}">Reject</button></div></article>`).join('')||'<p class="empty-review">Model suggestions appear here after a rewrite. Your original draft stays intact until you decide.</p>';
     $('change-review').scrollTop=scroll;
     document.querySelectorAll('[data-decision]').forEach(button=>{const id=button.dataset.section,before=state.sections.find(s=>s.id===id).text,after=D.workingText(state,id);button.onclick=()=>decide(id,Number(button.dataset.part),button.dataset.decision,before,after);});
     $('accept-all').disabled=!state.draft||counts.working>state.budget;$('reject-all').disabled=!state.draft;
     $('bulk-status').textContent=counts.working>state.budget?'Make room or increase the budget before accepting all. Individual decisions are still available.':state.draft?'Fits the total budget. Resolve the remaining suggestions together.':'Nothing waiting for review.';
+  }
+  function renderShelf() {
+    $('shelf-summary').textContent=`Shelf (${state.shelf.length})`;
+    $('shelf-items').innerHTML=state.shelf.map(item=>`<article class="shelf-card"><h3>${escape(item.sectionTitle)} · ${D.count(item.text)} words</h3><p>${escape(item.text)}</p><label for="destination-${item.id}">Restore to section</label><select id="destination-${item.id}">${state.sections.map(section=>`<option value="${section.id}" ${section.locked?'disabled':''}>${escape(section.title)}${section.locked?' (locked)':''}</option>`).join('')}</select><div class="review-actions"><button data-restore="${item.id}">Restore to preview</button><button data-shelf-remove="${item.id}">Remove from shelf</button></div></article>`).join('')||'<p class="shelf-empty">Accepted deletions and rejected additions will appear here.</p>';
+    state.shelf.forEach(item=>{
+      const destination=$(`destination-${item.id}`), original=state.sections.find(section=>section.id===item.sectionId&&!section.locked), fallback=state.sections.find(section=>!section.locked);
+      destination.value=(original||fallback||state.sections[0]).id;destination.disabled=!fallback;
+      const button=document.querySelector(`[data-restore="${item.id}"]`);button.disabled=!fallback;
+      button.onclick=()=>{
+        const id=destination.value;
+        if(!change(doc=>D.restore(doc,item.id,id),{paint:false}))return;
+        scope=id;select(null);render();focusSelected();
+        notify(D.counts(state).working>state.budget?'Restored to the preview. Review the addition and make room elsewhere or increase the budget.':'Restored to the preview. Review the addition before accepting it.');
+      };
+    });
+    document.querySelectorAll('[data-shelf-remove]').forEach(button=>button.onclick=()=>{if(change(doc=>D.removeShelf(doc,button.dataset.shelfRemove)))$('shelf-summary').focus();});
   }
   function renderActions() {
     $('undo').disabled=!history.length;$('cancel-rewrite').hidden=!request;$('rewrite').disabled=!!request;$('rewrite').textContent=request?'Rewriting…':'Rewrite to budget ↗';
     $('connection-label').textContent=connection.configured?connection.model:'Connect a model';$('connection-dot').textContent=connection.configured?'●':'○';$('connection-open').classList.toggle('ready',connection.configured);
     $('provider-footer').textContent=connection.configured?`Model: ${connection.model} · ${new URL(connection.baseUrl).host}`:'No model connected';
     $('add-section').disabled=state.sections.length>=12;
+    for(const id of ['base-url','model-id','api-key'])$(id).disabled=connectionBusy;
+    $('connection-form').querySelector('button[type="submit"]').disabled=connectionBusy;
+    $('disconnect').disabled=connectionBusy||!connection.configured;
+    $('test-connection').disabled=connectionBusy||!!connectionTest;
   }
   function render() {
     if(scope!=='all'&&!state.sections.some(s=>s.id===scope))scope='all';
     const pending=D.pending(state), scoped=availableChanges(pending);if(!scoped.some(isSelected))select(scoped[0]);
-    const counts=D.counts(state);renderBudget(counts);renderDocument(counts,pending);renderReview(counts,pending);renderActions();
+    const counts=D.counts(state);renderBudget(counts);renderDocument(counts,pending);renderReview(counts,pending);renderShelf();renderActions();
   }
   function confirmAction(title,message,action) {
     $('confirm-title').textContent=title;$('confirm-message').textContent=message;$('confirm-action').onclick=()=>{action();$('confirm-dialog').close();};$('confirm-dialog').showModal();
@@ -184,31 +206,46 @@
     const url=URL.createObjectURL(new Blob([content],{type})),link=document.createElement('a');link.href=url;link.download=name;link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
   }
   function connectionFields() {
+    cancelConnectionTest();
     $('base-url').value=connection.baseUrl||'https://api.openai.com/v1';$('model-id').value=connection.model||'';$('api-key').value='';
     $('key-status').textContent=connection.hasKey?'A key is in server memory. Leave blank to keep it for the same endpoint.':'Nothing is saved to disk. Local providers may allow an empty key.';
-    $('connection-message').textContent='';$('disconnect').disabled=!connection.configured;
+    $('connection-message').textContent='';renderActions();
+  }
+  function connectionBody() {
+    let baseUrl;
+    try{baseUrl=new URL($('base-url').value.trim()).href.replace(/\/+$/,'');}catch{throw new Error('Enter a valid provider base URL.');}
+    const model=$('model-id').value.trim(),key=$('api-key').value;
+    return {baseUrl,model,...(key||!connection.hasKey||baseUrl!==connection.baseUrl?{apiKey:key}:{})};
+  }
+  function cancelConnectionTest() {
+    if(connectionTest){connectionTest.controller.abort();connectionTest=null;}
   }
   async function saveConnection(close) {
-    let baseUrl;
-    try{baseUrl=new URL($('base-url').value.trim()).href.replace(/\/+$/,'');}catch{$('connection-message').textContent='Enter a valid provider base URL.';return false;}
-    const model=$('model-id').value.trim(),key=$('api-key').value;
-    const body={baseUrl,model,...(key||!connection.hasKey||baseUrl!==connection.baseUrl?{apiKey:key}:{})};
+    if(connectionBusy)return false;
+    let body;
+    try{body=connectionBody();}catch(error){$('connection-message').textContent=error.message;return false;}
+    cancelConnectionTest();connectionBusy=true;renderActions();
     try {invalidate('Request cancelled because the connection changed.');const data=await api('connection',{method:'PUT',body});connection=data.connection;$('api-key').value='';$('disconnect').disabled=false;renderActions();$('key-status').textContent=connection.hasKey?'Connection is configured. Your key is held only in local server memory.':'Connection is configured without a key for this local provider.';if(close)$('connection-dialog').close();status('Model configured. Import your writing or request a revision.');return true;}
-    catch(error){$('connection-message').textContent=error.message;return false;}finally{renderActions();}
+    catch(error){$('connection-message').textContent=error.message;return false;}finally{connectionBusy=false;renderActions();}
   }
   $('connection-open').onclick=()=>{connectionFields();$('connection-dialog').showModal();};
   $('connection-form').onsubmit=async event=>{event.preventDefault();await saveConnection(true);};
   $('test-connection').onclick=async()=>{
-    $('connection-message').textContent='Checking the provider…';$('test-connection').disabled=true;
-    try{if(!await saveConnection(false))return;const data=await api('connection/test',{method:'POST'});$('connection-message').textContent=data.warning|| (data.modelFound?'Connection checked. Your model is listed by the provider.':'Connection checked. Model availability must be verified by a rewrite.');}
-    catch(error){$('connection-message').textContent=error.message;}finally{$('test-connection').disabled=false;}
+    if(connectionBusy||connectionTest)return;
+    let body;
+    try{body=connectionBody();}catch(error){$('connection-message').textContent=error.message;return;}
+    const ticket={controller:new AbortController()};connectionTest=ticket;
+    $('connection-message').textContent='Checking the provider…';renderActions();
+    try{const data=await api('connection/test',{method:'POST',body,signal:ticket.controller.signal});if(connectionTest!==ticket)return;$('connection-message').textContent=data.warning|| (data.modelFound?'Connection checked. Your model is listed by the provider. Save connection to use these settings.':'Connection checked. Model availability must be verified by a rewrite. Save connection to use these settings.');}
+    catch(error){if(connectionTest===ticket&&error.name!=='AbortError')$('connection-message').textContent=error.message;}finally{if(connectionTest===ticket)connectionTest=null;renderActions();}
   };
-  $('disconnect').onclick=async()=>{try{invalidate();connection=(await api('connection',{method:'DELETE'})).connection;connectionFields();renderActions();status('Disconnected. Drafts remain on this device.');}catch(error){$('connection-message').textContent=error.message;}};
+  $('disconnect').onclick=async()=>{if(connectionBusy)return;cancelConnectionTest();connectionBusy=true;renderActions();try{invalidate();connection=(await api('connection',{method:'DELETE'})).connection;connectionFields();status('Disconnected. Drafts remain on this device.');}catch(error){$('connection-message').textContent=error.message;}finally{connectionBusy=false;renderActions();}};
+  for(const id of ['base-url','model-id','api-key'])$(id).oninput=()=>{cancelConnectionTest();$('connection-message').textContent='';renderActions();};
   document.querySelectorAll('[data-close]').forEach(button=>button.onclick=()=>{$(button.dataset.close).close();if(button.dataset.close==='connection-dialog')$('api-key').value='';});
-  $('connection-dialog').addEventListener('close',()=>$('api-key').value='');
+  $('connection-dialog').addEventListener('close',()=>{cancelConnectionTest();$('api-key').value='';renderActions();});
   $('rewrite').onclick=rewrite;$('cancel-rewrite').onclick=()=>{invalidate();status('Request cancelled. Your draft is unchanged.');renderActions();};
   $('auto-rewrite').onchange=()=>{try{localStorage.setItem(PREFS,JSON.stringify({autoRewrite:$('auto-rewrite').checked}));}catch{}clearTimeout(timer);timer=null;status($('auto-rewrite').checked?'Automatic rewriting is on. A settled allocation change sends one request.':'Automatic rewriting is off. Use Rewrite to budget when ready.');};
-  $('total-range').onpointerdown=startGesture;$('total-range').oninput=()=>{startGesture();change(doc=>D.setBudget(doc,Number($('total-range').value)),{record:false});};$('total-range').onchange=endGesture;numberInput('total-number',(doc,n)=>D.setBudget(doc,n));
+  $('total-range').oninput=()=>{startGesture();change(doc=>D.setBudget(doc,Number($('total-range').value)),{record:false});};$('total-range').onchange=endGesture;for(const event of ['pointerup','pointercancel','blur'])$('total-range').addEventListener(event,endGesture);numberInput('total-number',(doc,n)=>D.setBudget(doc,n));
   document.querySelectorAll('[data-mode]').forEach(button=>button.onclick=()=>change(doc=>D.setMode(doc,button.dataset.mode)));
   $('show-changes').onchange=render;
   $('review-section').onchange=()=>{scope=$('review-section').value;select(null);render();};
@@ -222,14 +259,20 @@
   $('edit-form').onsubmit=event=>{event.preventDefault();if($('edit-text').value===state.sections.find(s=>s.id===editor).text||change(doc=>D.setText(doc,editor,$('edit-text').value)))$('edit-dialog').close();};
   $('import-open').onclick=()=>{$('import-message').textContent='';$('import-dialog').showModal();};
   $('import-file-open').onclick=()=>$('import-file').click();
+  function cancelImportRead(){importRevision++;importLoading=false;}
+  $('import-dialog').addEventListener('close',cancelImportRead);
+  $('import-text').oninput=()=>{cancelImportRead();$('import-file').value='';$('import-file-name').textContent='No file selected';$('import-message').textContent='';};
   $('import-file').onchange=async()=>{
+    cancelImportRead();const ticket=importRevision;
     const file=$('import-file').files[0];$('import-file-name').textContent=file?file.name:'No file selected';if(!file)return;
     if(file.size>1000000){$('import-message').textContent='Choose a file smaller than 1 MB.';return;}
-    try{$('import-text').value=await file.text();$('import-message').textContent=`Loaded ${file.name}. Import to replace this workspace.`;}catch{$('import-message').textContent='The file could not be read.';}
+    importLoading=true;$('import-message').textContent=`Reading ${file.name}…`;
+    try{const text=await file.text();if(ticket!==importRevision)return;$('import-text').value=text;$('import-message').textContent=`Loaded ${file.name}. Import to replace this workspace.`;}catch{if(ticket===importRevision)$('import-message').textContent='The file could not be read.';}finally{if(ticket===importRevision)importLoading=false;}
   };
   $('import-form').onsubmit=event=>{
     event.preventDefault();const text=$('import-text').value;
     try{
+      if(importLoading)throw new Error('Wait for the selected file to finish loading.');
       const trimmed=text.trim();if(!trimmed)throw new Error('Paste text or choose a project file first.');
       let parsed;
       const projectFile=$('import-file').files?.[0]?.name.toLowerCase().endsWith('.json');

@@ -40,7 +40,8 @@
       if (typeof section.id !== 'string' || !/^section-[1-9]\d{0,8}$/.test(section.id) || ids.has(section.id)) throw new TypeError('Invalid or duplicate section ID.');
       ids.add(section.id);
       if (typeof section.locked !== 'boolean' || typeof section.kept !== 'boolean') throw new TypeError('Section protection must be boolean.');
-      return { id: section.id, title: string(section.title, 'Section title', 120), text: string(section.text, 'Section text', LIMITS.characters), target: integer(section.target, 'Section target', 0, LIMITS.budget), locked: section.locked, kept: section.kept };
+      // Old projects automatically kept reviewed sections. Only an explicit lock now blocks rewriting.
+      return { id: section.id, title: string(section.title, 'Section title', 120), text: string(section.text, 'Section text', LIMITS.characters), target: integer(section.target, 'Section target', 0, LIMITS.budget), locked: section.locked, kept: false };
     });
     if (state.sections.reduce((sum, section) => sum + section.target, 0) !== state.budget) throw new RangeError('Section targets must sum to the document budget.');
     if (raw.draft !== null) {
@@ -157,7 +158,7 @@
   function updateSection(raw, id, patch) {
     const state = validate(raw), section = sectionFor(state, id);
     object(patch);
-    for (const key of ['title', 'locked', 'kept']) if (Object.hasOwn(patch, key)) section[key] = patch[key];
+    for (const key of ['title', 'locked']) if (Object.hasOwn(patch, key)) section[key] = patch[key];
     return validate(state);
   }
   function proposal(state, id, text) {
@@ -166,8 +167,8 @@
     state.draft = sections.length ? { sections } : null;
   }
   function stage(raw, proposedSections) {
-    const state = validate(raw), editable = state.sections.filter(section => !section.locked && !section.kept);
-    if (!Array.isArray(proposedSections) || proposedSections.length !== editable.length) throw new TypeError('Rewrite must contain every unlocked, unkept section exactly once.');
+    const state = validate(raw), editable = state.sections.filter(section => !section.locked);
+    if (!Array.isArray(proposedSections) || proposedSections.length !== editable.length) throw new TypeError('Rewrite must contain every unlocked section exactly once.');
     const ids = new Set(editable.map(section => section.id));
     for (const item of proposedSections) {
       object(item);
@@ -182,7 +183,6 @@
     const result = review.decide(section.text, textFor(state, section), index, decision);
     if ((fragment.type === 'delete' && decision === 'accept') || (fragment.type === 'insert' && decision === 'reject')) shelve(state, section, fragment.text);
     section.text = result.before;
-    section.kept = true;
     proposal(state, id, result.after);
     return validate(state);
   }
@@ -190,7 +190,6 @@
     const state = validate(raw);
     for (const section of state.sections) {
       for (const fragment of review.changes(section.text, textFor(state, section))) if (fragment.type === 'delete') shelve(state, section, fragment.text);
-      if (section.text !== textFor(state, section)) section.kept = true;
       section.text = textFor(state, section);
     }
     state.draft = null;
@@ -201,7 +200,6 @@
     for (const proposal of state.draft?.sections || []) {
       const section = sectionFor(state, proposal.id);
       for (const fragment of review.changes(section.text, proposal.text)) if (fragment.type === 'insert') shelve(state, section, fragment.text);
-      section.kept = true;
     }
     state.draft = null;
     return validate(state);
@@ -219,7 +217,6 @@
     if (section.locked) throw new RangeError('Unlock the destination section before restoring content.');
     const current = textFor(state, section);
     proposal(state, section.id, current + (current && !/\n\n$/.test(current) ? '\n\n' : '') + item.text);
-    section.kept = true;
     state.shelf = state.shelf.filter(entry => entry.id !== shelfId);
     return validate(state);
   }

@@ -28,7 +28,8 @@ class Element {
       remove: value => this.classList.toggle(value, false)
     };
   }
-  set innerHTML(value) { this.html = value; this.children = parse(value, this); }
+  // Descendant replacement can reset a scroll container during layout.
+  set innerHTML(value) { this.html = value; this.children = parse(value, this); this.scrollTop = 0; }
   get innerHTML() { return this.html || ''; }
   set textContent(value) { this.children = [String(value)]; }
   get textContent() { return this.children.map(child => typeof child === 'string' ? child : child.textContent).join(''); }
@@ -39,7 +40,7 @@ class Element {
     const result = [];
     const visit = node => node.children.forEach(child => {
       if (typeof child === 'string') return;
-      const tag = selector.match(/^[a-z]+/i)?.[0];
+      const tag = selector.match(/^[a-z][a-z0-9-]*/i)?.[0];
       const className = selector.match(/^\.([\w-]+)/)?.[1];
       const attributes = [...selector.matchAll(/\[([\w-]+)(?:="([^"]*)")?\]/g)];
       if ((!tag || child.tagName === tag) && (!className || child.classList.contains(className)) && attributes.every(([, key, value]) => value === undefined ? Object.hasOwn(child.attributes, key) : child.attributes[key] === value)) result.push(child);
@@ -157,6 +158,189 @@ async function populated() {
   return app;
 }
 
+async function previewFixture() {
+  const D = require('../web/document.js');
+  const source = { ...D.create(), budget: 40, sections: [
+    { id: 'section-1', title: 'Overview', text: 'Opening unchanged. obsolete detail. Closing unchanged.', target: 20, locked: false, kept: false },
+    { id: 'section-2', title: 'Findings', text: 'Methods unchanged. prior account. Results unchanged.', target: 20, locked: false, kept: false }
+  ] };
+  const state = D.stage(source, [
+    { id: 'section-1', text: 'Opening unchanged. revised insight. Closing unchanged.' },
+    { id: 'section-2', text: 'Methods unchanged. updated analysis. Results unchanged.' }
+  ]);
+  return launch(new Map([[STORAGE, JSON.stringify(state)]]));
+}
+
+function articleSection(app, id) {
+  assert.ok(app.get('article-preview'), 'the full article has its own preview');
+  const section = app.get('article-preview').querySelector(`[data-preview-section="${id}"]`);
+  assert.ok(section, `the full article includes ${id}`);
+  return section;
+}
+
+function reviewDecision(app, id, type, decision) {
+  const card = app.get('change-review').querySelectorAll(`[data-review-id="${id}"]`).find(item => item.querySelector(type === 'insert' ? 'ins' : 'del'));
+  assert.ok(card, `a ${type} review card is available for ${id}`);
+  card.querySelector(`[data-decision="${decision}"]`).click();
+}
+
+test('a dedicated full article preview shows all unchanged prose and pending marks beside collapsed editors', async () => {
+  const app = await previewFixture();
+  const preview = app.get('article-preview');
+  assert.ok(preview, 'a dedicated full article preview is present');
+  assert.equal(preview.querySelectorAll('[data-preview-section]').length, 2);
+  for (const [id, title, unchanged] of [['section-1', 'Overview', 'Closing unchanged.'], ['section-2', 'Findings', 'Results unchanged.']]) {
+    const section = articleSection(app, id);
+    const headings = ['h2', 'h3', 'h4', 'h5', 'h6'].flatMap(tag => section.querySelectorAll(tag));
+    assert.ok(headings.some(heading => heading.textContent === title), 'section titles use real headings');
+    assert.ok(section.textContent.includes(unchanged), 'unchanged prose remains visible around changes');
+    assert.equal(section.querySelectorAll('ins').length, 1);
+    assert.equal(section.querySelectorAll('del').length, 1);
+  }
+  assert.ok(articleSection(app, 'section-1').querySelector('ins').textContent.includes('revised insight.'));
+  assert.ok(articleSection(app, 'section-1').querySelector('del').textContent.includes('obsolete detail.'));
+  const summary = app.get('preview-summary').textContent;
+  assert.match(summary, /working/i);
+  assert.match(summary, /accepted/i);
+  assert.match(summary, /2\s+(?:pending\s+)?additions?/i);
+  assert.match(summary, /2\s+(?:pending\s+)?deletions?/i);
+  const editor = app.get('section-editor');
+  assert.equal(editor.tagName, 'details');
+  assert.equal(Object.hasOwn(editor.attributes, 'open'), false, 'manual section editing starts collapsed');
+  assert.ok(editor.querySelector('[id="sections"]'));
+  assert.ok(editor.querySelector('[data-edit="section-1"]'));
+});
+
+test('individual review decisions immediately update full article marks and preserve other sections', async () => {
+  const app = await previewFixture();
+  reviewDecision(app, 'section-1', 'insert', 'accept');
+  let first = articleSection(app, 'section-1'), second = articleSection(app, 'section-2');
+  assert.equal(first.querySelectorAll('ins').length, 0, 'accepted additions become ordinary prose');
+  assert.ok(first.textContent.includes('revised insight.'));
+  assert.ok(first.querySelector('del').textContent.includes('obsolete detail.'));
+  assert.ok(second.querySelector('ins').textContent.includes('updated analysis.'));
+  assert.ok(second.querySelector('del').textContent.includes('prior account.'));
+  assert.match(app.get('preview-summary').textContent, /12\s+working/i);
+  assert.match(app.get('preview-summary').textContent, /14\s+accepted/i);
+  reviewDecision(app, 'section-2', 'delete', 'reject');
+  first = articleSection(app, 'section-1');second = articleSection(app, 'section-2');
+  assert.equal(second.querySelectorAll('del').length, 0, 'rejected deletions remain ordinary prose');
+  assert.ok(second.textContent.includes('prior account.'));
+  assert.ok(second.querySelector('ins').textContent.includes('updated analysis.'));
+  assert.ok(first.textContent.includes('Opening unchanged.'));
+  assert.ok(first.querySelector('del').textContent.includes('obsolete detail.'));
+  assert.equal(app.get('article-preview').querySelectorAll('[data-preview-section]').length, 2);
+  assert.match(app.get('preview-summary').textContent, /1\s+(?:pending\s+)?addition/i);
+  assert.match(app.get('preview-summary').textContent, /1\s+(?:pending\s+)?deletion/i);
+});
+
+test('accepting a deletion or rejecting an addition removes only that fragment from the full article', async () => {
+  for (const [type, decision, absent, remainingTag, remainingText] of [
+    ['delete', 'accept', 'obsolete detail.', 'ins', 'revised insight.'],
+    ['insert', 'reject', 'revised insight.', 'del', 'obsolete detail.']
+  ]) {
+    const app = await previewFixture();
+    reviewDecision(app, 'section-1', type, decision);
+    const first = articleSection(app, 'section-1');
+    assert.equal(first.textContent.includes(absent), false);
+    assert.ok(first.querySelector(remainingTag).textContent.includes(remainingText));
+    assert.ok(first.textContent.includes('Opening unchanged.'));
+    assert.ok(first.textContent.includes('Closing unchanged.'));
+    assert.equal(articleSection(app, 'section-2').querySelectorAll('ins').length, 1);
+    assert.equal(articleSection(app, 'section-2').querySelectorAll('del').length, 1);
+  }
+});
+
+test('clean preview excludes pending deletions and inline selection never narrows the whole article', async () => {
+  const app = await previewFixture();
+  const inline = articleSection(app, 'section-2').querySelector('[data-select-section]');
+  const selectedPart = inline.dataset.selectPart;
+  inline.click();
+  const selected = app.get('change-review').querySelector('.selected');
+  assert.equal(selected.dataset.reviewId, 'section-2');
+  assert.equal(selected.dataset.reviewIndex, selectedPart);
+  assert.equal(app.get('review-section').value, 'section-2');
+  assert.equal(app.get('article-preview').querySelectorAll('[data-preview-section]').length, 2);
+  assert.ok(articleSection(app, 'section-1').textContent.includes('Closing unchanged.'));
+  app.get('show-changes').checked = false;app.get('show-changes').fire('change');
+  assert.equal(app.get('article-preview').querySelectorAll('ins').length, 0);
+  assert.equal(app.get('article-preview').querySelectorAll('del').length, 0);
+  assert.equal(app.get('article-preview').textContent.includes('obsolete detail.'), false);
+  assert.equal(app.get('article-preview').textContent.includes('prior account.'), false);
+  assert.ok(articleSection(app, 'section-1').textContent.includes('Opening unchanged. revised insight. Closing unchanged.'));
+  assert.ok(articleSection(app, 'section-2').textContent.includes('Methods unchanged. updated analysis. Results unchanged.'));
+  app.get('show-changes').checked = true;app.get('show-changes').fire('change');
+  assert.equal(app.get('article-preview').querySelectorAll('ins').length, 2);
+  assert.equal(app.get('article-preview').querySelectorAll('del').length, 2);
+});
+
+test('full article scroll survives individual decisions, bulk decisions, Undo, filtering, and rewrite', async () => {
+  const app = await previewFixture();
+  await app.configure();
+  assert.ok(app.get('article-preview'));
+  const check = async action => {
+    app.get('article-preview').scrollTop = 237;
+    await action();
+    assert.equal(app.get('article-preview').scrollTop, 237, 'reviewing preserves the full article reading position');
+  };
+  await check(() => reviewDecision(app, 'section-1', 'insert', 'accept'));
+  await check(() => app.get('undo').click());
+  await check(() => reviewDecision(app, 'section-1', 'delete', 'reject'));
+  await check(() => app.get('undo').click());
+  await check(() => app.get('accept-all').click());
+  assert.equal(app.get('article-preview').querySelectorAll('ins').length, 0);
+  assert.equal(app.get('article-preview').querySelectorAll('del').length, 0);
+  assert.equal(app.get('article-preview').textContent.includes('obsolete detail.'), false);
+  assert.ok(app.get('article-preview').textContent.includes('revised insight.'));
+  await check(() => app.get('undo').click());
+  assert.equal(app.get('article-preview').querySelectorAll('ins').length, 2);
+  await check(() => app.get('reject-all').click());
+  assert.equal(app.get('article-preview').querySelectorAll('ins').length, 0);
+  assert.equal(app.get('article-preview').querySelectorAll('del').length, 0);
+  assert.ok(app.get('article-preview').textContent.includes('obsolete detail.'));
+  assert.equal(app.get('article-preview').textContent.includes('revised insight.'), false);
+  await check(() => app.get('undo').click());
+  await check(() => { app.get('review-section').value = 'section-2';app.get('review-section').fire('change'); });
+  assert.equal(app.get('article-preview').querySelectorAll('[data-preview-section]').length, 2);
+  await check(() => app.get('rewrite').click());
+  assert.ok(articleSection(app, 'section-1').textContent.includes('Carefully revised.'));
+  assert.ok(articleSection(app, 'section-2').textContent.includes('Carefully revised.'));
+});
+
+test('shelf restore and manual section changes immediately synchronize the full article', async () => {
+  const app = await previewFixture();
+  app.get('accept-all').click();
+  const item = app.project().shelf.find(entry => entry.sectionId === 'section-1');
+  app.document.querySelector(`[data-restore="${item.id}"]`).click();
+  assert.ok(articleSection(app, 'section-1').querySelector('ins').textContent.includes(item.text.trim()));
+  app.document.querySelector('[data-edit="section-2"]').click();
+  app.get('edit-text').value = 'Methods edited manually. Results unchanged.';
+  app.get('edit-form').fire('submit');
+  assert.ok(articleSection(app, 'section-2').textContent.includes('Methods edited manually. Results unchanged.'));
+  const title = app.document.querySelector('[data-section-title="section-2"]');
+  title.value = 'Renamed findings';title.fire('change');
+  assert.ok(articleSection(app, 'section-2').textContent.includes('Renamed findings'));
+  app.document.querySelector('[data-remove="section-2"]').click();
+  app.get('confirm-action').click();
+  assert.equal(app.get('article-preview').querySelectorAll('[data-preview-section]').length, 1);
+  assert.equal(app.get('article-preview').textContent.includes('Renamed findings'), false);
+  app.get('undo').click();
+  assert.ok(articleSection(app, 'section-2').textContent.includes('Methods edited manually. Results unchanged.'));
+});
+
+test('full article headings and pending prose render hostile markup as text', async () => {
+  const D = require('../web/document.js'), source = D.create();
+  source.sections[0].title = '<script>Heading</script>';
+  source.sections[0].text = '<img src=x onerror=alert(1)> Original sentence.';
+  const state = D.stage(source, [{ id: 'section-1', text: '<script>alert(1)</script> Revised sentence.' }]);
+  const app = await launch(new Map([[STORAGE, JSON.stringify(state)]])), preview = app.get('article-preview');
+  assert.equal(preview.querySelector('script'), null);
+  assert.equal(preview.querySelector('img'), null);
+  assert.ok(preview.textContent.includes('<script>Heading</script>'));
+  assert.ok(preview.textContent.includes('<img src=x onerror=alert(1)>'));
+  assert.ok(preview.textContent.includes('<script>alert(1)</script>'));
+});
+
 test('imports arbitrary prose; connection secrets stay out of saved projects and browser storage', async () => {
   const app = await populated();
   assert.equal(app.project().sections[0].text, 'Café evidence supports this claim.\n\n');
@@ -191,7 +375,7 @@ test('rewrite suggestions stage for review, survive reload, and errors preserve 
   assert.match(app.get('notice-text').textContent, /Provider is unavailable/);
   app.document.querySelector('[data-decision="accept"]').click();
   const decided = app.project();
-  assert.equal(decided.sections[0].kept, true, 'reviewed wording is protected');
+  assert.equal(decided.sections[0].kept, false, 'a review decision does not lock the section');
   assert.notDeepEqual(decided, staged);
 });
 
@@ -428,10 +612,52 @@ test('import cannot submit the previous text while a selected file is loading', 
   assert.equal(app.project().sections[0].text, 'Selected file text');
 });
 
-async function keptReview() {
+test('legacy reviewed sections remain unlocked and automatically generate toward changed total and section targets', async () => {
+  const D = require('../web/document.js');
+  const source = D.importText('# Background\nOriginal background.\n\n# Methods\nOriginal methods.');
+  source.sections.forEach(section => { section.kept = true; });
+  const app = await launch(new Map([[STORAGE, JSON.stringify(source)]]));
+  await app.configure();
+  app.get('auto-rewrite').checked = true; app.get('auto-rewrite').fire('change');
+  app.respond(async options => response({ sections: JSON.parse(options.body).sections.filter(s => !s.locked).map(s => ({ id: s.id, text: 'expanded '.repeat(s.target) })) }));
+  app.get('total-number').value = '7475'; app.get('total-number').fire('change');
+  await app.advance(650);
+  const request = app.requests.find(r => r.url === '/api/rewrite');
+  assert.ok(request, 'unlocked legacy sections must not block generation');
+  const payload = JSON.parse(request.body);
+  assert.ok(payload.sections.every(section => section.locked === false));
+  assert.equal(D.counts(app.project()).working, 7475);
+  assert.equal(D.counts(app.project()).accepted, D.counts(source).accepted, 'the generated text remains a reviewable proposal');
+  assert.equal(app.get('rewrite-protection').hidden, true);
+  assert.doesNotMatch(app.get('section-controls').textContent, /Wording kept|Release wording/);
+  const range = app.get('target-section-1'); range.value = '3160'; range.fire('input'); range.fire('change');
+  await app.advance(650);
+  assert.deepEqual(app.project().sections.map(s => s.target), [3160, 4315]);
+  assert.deepEqual(Object.values(D.counts(app.project()).sections).map(s => s.working), [3160, 4315]);
+});
+
+test('reviewing every suggestion never silently prevents the next target rewrite', async () => {
+  for (const decision of ['accept', 'reject', 'accept-all', 'reject-all']) {
+    const app = await previewFixture();
+    await app.configure();
+    if (decision.endsWith('-all')) app.get(decision).click();
+    else {
+      while (app.document.querySelector('[data-decision]')) app.document.querySelector(`[data-decision="${decision}"]`).click();
+    }
+    const baseline = app.project().sections.map(s => s.text);
+    assert.ok(app.project().sections.every(s => !s.locked && !s.kept), `${decision} leaves sections eligible`);
+    app.respond(async options => response({ sections: JSON.parse(options.body).sections.filter(s => !s.locked).map(s => ({ id: s.id, text: 'next '.repeat(s.target) })) }));
+    await app.get('rewrite').click();
+    assert.equal(app.requests.filter(r => r.url === '/api/rewrite').length, 1);
+    assert.deepEqual(app.project().sections.map(s => s.text), baseline);
+    assert.equal(require('../web/document.js').counts(app.project()).working, 40);
+  }
+});
+
+async function lockedReview() {
   const D = require('../web/document.js');
   const state = D.importText('# Background\nOriginal background.\n\n# Methods\nOriginal methods.');
-  state.sections[0].kept = true;
+  state.sections[0].locked = true;
   state.draft = { sections: [{ id: 'section-1', text: 'Original background. Previously restored wording.' }] };
   const app = await launch(new Map([[STORAGE, JSON.stringify(state)]]));
   await app.configure();
@@ -440,9 +666,9 @@ async function keptReview() {
   return app;
 }
 
-test('automatic drag rewrites expose fresh sections instead of leaving a kept section filter selected', async () => {
+test('automatic drag rewrites expose fresh sections instead of leaving a locked section filter selected', async () => {
   for (const order of [['pointerup', 'change'], ['change', 'pointerup']]) {
-    const app = await keptReview(), before = app.project();
+    const app = await lockedReview(), before = app.project();
     app.respond(async () => response({ sections: [{ id: 'section-2', text: 'Updated methods for the new allocation.' }] }));
     const range = app.get('total-range');
     range.value = '700'; range.fire('input');
@@ -465,7 +691,7 @@ test('automatic drag rewrites expose fresh sections instead of leaving a kept se
 });
 
 test('rapid allocation changes debounce and unchanged model output does not announce stale suggestions as new', async () => {
-  const app = await keptReview(), range = app.get('total-range');
+  const app = await lockedReview(), range = app.get('total-range');
   app.respond(async options => response({ sections: JSON.parse(options.body).sections.filter(s => !s.locked).map(s => ({ id: s.id, text: s.text })) }));
   range.value = '600'; range.fire('input'); range.fire('change');
   await app.advance(400);
@@ -478,26 +704,30 @@ test('rapid allocation changes debounce and unchanged model output does not anno
   assert.equal(app.project().draft.sections[0].text, 'Original background. Previously restored wording.');
 });
 
-test('all-protected allocations explain the block instead of leaving an automatic request queued', async () => {
-  const app = await keptReview();
-  app.document.querySelector('[data-keep="section-2"]').click();
-  const range = app.get('total-range'); range.value = '800'; range.fire('input'); range.fire('change');
+test('only explicitly locked sections block generation and disable target controls', async () => {
+  const app = await lockedReview();
+  app.document.querySelector('[data-lock="section-2"]').click();
+  assert.equal(app.get('total-range').disabled, true);
+  assert.equal(app.get('target-section-1').disabled, true);
+  assert.equal(app.get('target-section-2').disabled, true);
+  await app.get('rewrite').click();
   await app.advance(650);
   assert.equal(app.requests.filter(r => r.url === '/api/rewrite').length, 0);
-  assert.match(app.get('rewrite-status').textContent, /all sections.*kept or locked/i);
+  assert.match(app.get('rewrite-status').textContent, /all sections.*locked/i);
   assert.doesNotMatch(app.get('rewrite-status').textContent, /will start|requesting/i);
   await app.get('rewrite').click();
-  assert.match(app.get('rewrite-status').textContent, /all sections.*kept or locked/i);
+  assert.match(app.get('rewrite-status').textContent, /all sections.*locked/i);
 });
 
-test('releasing kept wording beside a slider enables the next automatic rewrite without accepting its pending text', async () => {
-  const app = await keptReview();
+test('unlocking beside a slider enables the next target rewrite without accepting its pending text', async () => {
+  const app = await lockedReview();
   const before = app.project();
-  app.document.querySelector('[data-release-wording="section-1"]').click();
+  app.document.querySelector('[data-lock="section-1"]').click();
   const released = app.project();
-  assert.equal(released.sections[0].kept, false);
+  assert.equal(released.sections[0].locked, false);
   assert.equal(released.sections[0].text, before.sections[0].text);
   assert.deepEqual(released.draft, before.draft);
+  app.get('total-number').value = '700'; app.get('total-number').fire('change');
   await app.advance(650);
   const request = app.requests.find(r => r.url === '/api/rewrite');
   assert.equal(JSON.parse(request.body).sections[0].locked, false);
@@ -527,7 +757,7 @@ test('matching the total still exposes incorrect section proportions and protect
   assert.match(app.get('working-count').textContent, /100 \/ 100/);
   assert.match(app.get('budget-status').textContent, /2 sections off target/);
   assert.match(app.get('meta-section-1').textContent, /50.0% target \/ 90.0% actual/);
-  const protectedApp = await keptReview();
+  const protectedApp = await lockedReview();
   const protectedBefore = protectedApp.project().draft.sections[0].text;
   protectedApp.respond(async options => response({ sections: JSON.parse(options.body).sections.filter(s => !s.locked).map(s => ({ id: s.id, text: 'method '.repeat(s.target) })) }));
   await protectedApp.get('rewrite').click();
@@ -548,6 +778,7 @@ test('a custom empty Conclusion section gets a positive target and generates fro
   assert.equal(app.project().sections[2].title, 'Conclusion');
   assert.equal(app.project().sections[2].text, '');
   assert.equal(app.project().sections[2].target, 30);
+  assert.ok(articleSection(app, 'section-3').textContent.includes('Conclusion'));
   app.respond(async options => response({ sections: JSON.parse(options.body).sections.filter(s => !s.locked).map(s => ({ id: s.id, text: 'conclusion '.repeat(s.target) })) }));
   await app.get('rewrite').click();
   const payload = JSON.parse(app.requests.filter(r => r.url === '/api/rewrite').at(-1).body);
@@ -556,6 +787,7 @@ test('a custom empty Conclusion section gets a positive target and generates fro
   assert.equal(payload.sections[2].text, '');
   assert.equal(app.project().sections[2].text, '', 'new text remains a proposal');
   assert.equal(require('../web/document.js').count(app.project().draft.sections.find(s => s.id === 'section-3').text), 30);
+  assert.equal(require('../web/document.js').count(articleSection(app, 'section-3').querySelector('ins').textContent), 30);
   assert.match(app.get('rewrite-status').textContent, /Section targets reached/);
 });
 
@@ -583,10 +815,14 @@ test('a zero total renders finite controls and stages omission without altering 
   app.respond(async options => response({ sections: JSON.parse(options.body).sections.map(section => ({ id: section.id, text: '' })) }));
   await app.get('rewrite').click();
   assert.deepEqual(app.project().sections.map(section => section.text), before);
+  assert.equal(app.get('article-preview').querySelectorAll('[data-preview-section]').length, 2);
+  assert.equal(app.get('article-preview').querySelectorAll('del').length, 2);
   assert.match(app.get('rewrite-status').textContent, /Section targets reached.*0 actual \/ 0 target/);
   app.get('accept-all').click();
   assert.ok(app.project().sections.every(section => section.text === ''));
   assert.equal(app.project().shelf.length, 2);
+  assert.equal(app.get('article-preview').querySelectorAll('del').length, 0);
+  assert.equal(app.get('article-preview').textContent.includes(before[0].trim()), false);
 });
 
 test('a large exported project can be read back through the file picker with both text sides and shelf intact', async () => {

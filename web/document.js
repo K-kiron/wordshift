@@ -2,7 +2,7 @@
   'use strict';
   const review = root.WordShiftReview || (typeof module !== 'undefined' && module.exports ? require('./review.js') : null);
   const segmenter = new Intl.Segmenter(undefined, { granularity: 'word' });
-  const LIMITS = { sections: 12, characters: 100000, budget: 20000, shelf: 200 };
+  const LIMITS = { sections: 12, characters: 300000, budget: 20000, shelf: 200, shelfCharacters: 300000 };
 
   function string(value, name, max) {
     if (typeof value !== 'string' || value.length > max) throw new TypeError(`${name} must be text of at most ${max} characters.`);
@@ -21,6 +21,10 @@
     for (const part of segmenter.segment(text)) if (part.isWordLike) words++;
     return words;
   }
+  function targetStatus(target, actual) {
+    const tolerance = target === 0 ? 0 : Math.max(2, Math.ceil(target * 0.05));
+    return { target, actual, tolerance, met: target === 0 ? actual === 0 : actual > 0 && Math.abs(actual - target) <= tolerance, deviation: actual - target };
+  }
   function create() {
     return { version: 1, title: 'Untitled document', instructions: '', budget: 500, mode: 'fixed', sections: [{ id: 'section-1', title: 'Draft', text: '', target: 500, locked: false, kept: false }], draft: null, shelf: [] };
   }
@@ -28,7 +32,7 @@
     object(raw);
     if (raw.version !== 1) throw new TypeError('Unsupported document version.');
     if (raw.mode !== 'fixed' && raw.mode !== 'free') throw new TypeError('Mode must be fixed or free.');
-    const state = { version: 1, title: string(raw.title, 'Title', 120), instructions: string(raw.instructions, 'Instructions', 4000), budget: integer(raw.budget, 'Budget', 50, LIMITS.budget), mode: raw.mode, sections: [], draft: null, shelf: [] };
+    const state = { version: 1, title: string(raw.title, 'Title', 120), instructions: string(raw.instructions, 'Instructions', 4000), budget: integer(raw.budget, 'Total target', 0, LIMITS.budget), mode: raw.mode, sections: [], draft: null, shelf: [] };
     if (!Array.isArray(raw.sections) || !raw.sections.length || raw.sections.length > LIMITS.sections) throw new RangeError('A document needs 1–12 sections.');
     const ids = new Set();
     state.sections = raw.sections.map(section => {
@@ -53,7 +57,7 @@
     }
     const accepted = state.sections.reduce((sum, section) => sum + section.text.length, 0);
     const working = state.sections.reduce((sum, section) => sum + textFor(state, section).length, 0);
-    if (accepted > LIMITS.characters || working > LIMITS.characters) throw new RangeError('Document text must be at most 100000 characters on each side.');
+    if (accepted > LIMITS.characters || working > LIMITS.characters) throw new RangeError('Document text must be at most 300000 characters on each side.');
     if (raw.shelf !== undefined) {
       if (!Array.isArray(raw.shelf) || raw.shelf.length > LIMITS.shelf) throw new RangeError('The shelf can hold at most 200 items. Remove a shelf item before saving more.');
       const shelfIds = new Set();
@@ -62,9 +66,9 @@
         if (typeof item.id !== 'string' || !/^shelf-[1-9]\d{0,8}$/.test(item.id) || shelfIds.has(item.id)) throw new TypeError('Invalid or duplicate shelf ID.');
         shelfIds.add(item.id);
         if (typeof item.sectionId !== 'string' || !/^section-[1-9]\d{0,8}$/.test(item.sectionId)) throw new TypeError('Invalid shelf section ID.');
-        return { id: item.id, sectionId: item.sectionId, sectionTitle: string(item.sectionTitle, 'Shelf section title', 120), text: string(item.text, 'Shelf text', LIMITS.characters) };
+        return { id: item.id, sectionId: item.sectionId, sectionTitle: string(item.sectionTitle, 'Shelf section title', 120), text: string(item.text, 'Shelf text', LIMITS.shelfCharacters) };
       });
-      if (state.shelf.reduce((sum, item) => sum + item.text.length, 0) > LIMITS.characters) throw new RangeError('The shelf can hold at most 100000 characters. Remove a shelf item before saving more.');
+      if (state.shelf.reduce((sum, item) => sum + item.text.length, 0) > LIMITS.shelfCharacters) throw new RangeError('The shelf can hold at most 300000 characters. Remove a shelf item before saving more.');
     }
     return state;
   }
@@ -111,7 +115,7 @@
   }
   function setBudget(raw, budget) {
     const state = validate(raw);
-    integer(budget, 'Budget', 50, LIMITS.budget);
+    integer(budget, 'Total target', 0, LIMITS.budget);
     const held = state.sections.filter(section => section.locked).reduce((sum, section) => sum + section.target, 0);
     if (budget < held) throw new RangeError('Budget is below locked section targets.');
     distribute(state.sections.filter(section => !section.locked), budget - held);
@@ -122,7 +126,7 @@
     const state = validate(raw), section = sectionFor(state, id);
     integer(target, 'Section target', 0, LIMITS.budget);
     if (section.locked) throw new RangeError('Unlock this section before changing its allocation.');
-    if (state.mode === 'free') state.budget = integer(state.budget + target - section.target, 'Budget', 50, LIMITS.budget);
+    if (state.mode === 'free') state.budget = integer(state.budget + target - section.target, 'Total target', 0, LIMITS.budget);
     else {
       const others = state.sections.filter(item => item.id !== id && !item.locked);
       const held = state.sections.filter(item => item.id !== id && item.locked).reduce((sum, item) => sum + item.target, 0);
@@ -184,7 +188,6 @@
   }
   function acceptAll(raw) {
     const state = validate(raw);
-    if (counts(state).working > state.budget) throw new RangeError('The working draft exceeds the word budget.');
     for (const section of state.sections) {
       for (const fragment of review.changes(section.text, textFor(state, section))) if (fragment.type === 'delete') shelve(state, section, fragment.text);
       if (section.text !== textFor(state, section)) section.kept = true;
@@ -238,6 +241,19 @@
     let number = 1;
     while (state.sections.some(section => section.id === `section-${number}`) || state.shelf.some(item => item.sectionId === `section-${number}`)) number++;
     state.sections.push({ id: `section-${number}`, title, text: '', target: 0, locked: false, kept: false });
+    const added = state.sections.at(-1);
+    if (state.mode === 'free') {
+      const room = LIMITS.budget - state.budget;
+      if (!room) throw new RangeError('Reduce the total target before adding a section, or use Redistribute.');
+      added.target = Math.min(room, Math.max(1, Math.round(state.budget / state.sections.length)));
+      state.budget += added.target;
+    } else {
+      const editable = state.sections.filter(section => !section.locked);
+      const available = editable.reduce((sum, section) => sum + section.target, 0);
+      if (!available) throw new RangeError('Unlock an existing section or use Free growth to give the new section a target.');
+      added.target = Math.max(1, Math.floor(available / editable.length));
+      distribute(editable.filter(section => section !== added), available - added.target);
+    }
     return validate(state);
   }
   function removeSection(raw, id) {
@@ -262,13 +278,14 @@
       if (text[start] === '\n') start++;
     }
     sections.push({ title, text: text.slice(start) });
-    state.sections = sections.map((section, index) => ({ id: `section-${index + 1}`, title: section.title, text: section.text, target: 0, locked: false, kept: false }));
+    state.sections = sections.map((section, index) => ({ id: `section-${index + 1}`, title: section.title, text: section.text, target: count(section.text), locked: false, kept: false }));
+    state.budget = Math.min(LIMITS.budget, state.sections.reduce((sum, section) => sum + section.target, 0));
     distribute(state.sections, state.budget);
     return validate(state);
   }
   function serialize(raw) { return JSON.stringify(validate(raw), null, 2); }
 
-  const api = { create, validate, count, counts, workingText, pending, setBudget, allocate, transfer, setMode, updateMeta, updateSection, stage, decide, acceptAll, rejectAll, setText, importText, addSection, removeSection, serialize, restore, removeShelf };
+  const api = { create, validate, count, targetStatus, counts, workingText, pending, setBudget, allocate, transfer, setMode, updateMeta, updateSection, stage, decide, acceptAll, rejectAll, setText, importText, addSection, removeSection, serialize, restore, removeShelf };
   root.WordShiftDocument = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
 })(typeof globalThis !== 'undefined' ? globalThis : window);

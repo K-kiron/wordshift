@@ -26,7 +26,7 @@ test('accepted omissions and rejected additions persist on the shelf without cha
   assert.deepEqual(D.validate(legacy).shelf, [], 'existing version-1 projects remain readable');
 });
 
-test('restore stages reviewable content, permits an over-budget preview and preserves other accepted wording', () => {
+test('restore stages reviewable content, permits an above-target preview and preserves other accepted wording', () => {
   let state = D.acceptAll(proposal());
   const item = state.shelf[0], accepted = structuredClone(state.sections);
   state = D.setBudget(state, 50);
@@ -36,7 +36,7 @@ test('restore stages reviewable content, permits an over-budget preview and pres
   assert.equal(state.sections[0].text, 'word '.repeat(50));
   assert.match(D.workingText(state, 'section-1'), /Remove this example/);
   assert.ok(D.counts(state).working > state.budget);
-  assert.throws(() => D.acceptAll(state), /exceeds/);
+  assert.ok(D.counts(D.acceptAll(state)).accepted > state.budget, 'target deviation does not prevent an explicit editorial acceptance');
   assert.equal(state.shelf.length, 0);
   assert.equal(state.sections[0].kept, true);
   const restored = D.pending(state).find(change => change.sectionId === 'section-1' && change.type === 'insert');
@@ -70,7 +70,7 @@ test('bulk decisions collect only omitted content and bound shelf imports withou
   const item = accepted.shelf[0];
   const contaminated = { ...accepted, shelf: [{ ...item, apiKey: 'must-be-stripped' }] };
   assert.equal(D.serialize(contaminated).includes('must-be-stripped'), false);
-  for (const shelf of [null, [item, item], [{ ...item, id: '__proto__' }], [{ ...item, text: 'x'.repeat(100001) }]]) {
+  for (const shelf of [null, [item, item], [{ ...item, id: '__proto__' }], [{ ...item, text: 'x'.repeat(300001) }]]) {
     assert.throws(() => D.validate({ ...accepted, shelf }));
   }
   const full = { ...accepted, shelf: Array.from({ length: 200 }, (_, i) => ({ ...item, id: `shelf-${i + 1}`, text: `Item ${i}` })) };

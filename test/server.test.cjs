@@ -7,8 +7,8 @@ const { once } = require('node:events');
 const { createServer } = require('../server.cjs');
 
 const doc = { budget: 100, instructions: '', sections: [
-  { id: 'edit', title: 'Editable', text: 'Original source.', target: 60, locked: false },
-  { id: 'keep', title: 'Locked', text: 'Protected source.', target: 40, locked: true }
+  { id: 'edit', title: 'Editable', text: 'Original source.', target: 4, locked: false },
+  { id: 'keep', title: 'Locked', text: 'Protected source.', target: 96, locked: true }
 ] };
 
 async function setup(t, options = {}, handler) {
@@ -99,7 +99,7 @@ test('real API returns all-or-nothing unlocked proposals and never changes docum
   const before = JSON.stringify(doc);
   const response = await api('/api/rewrite', { body: doc });
   assert.equal(response.status, 200);
-  assert.deepEqual(response.data, { sections: [{ id: 'edit', text: 'A revised complete sentence.' }] });
+  assert.deepEqual(response.data, { sections: [{ id: 'edit', text: 'A revised complete sentence.' }], lengths: [{ id: 'edit', target: 4, actual: 4, tolerance: 2, met: true }] });
   assert.equal(JSON.stringify(doc), before);
   assert.equal(response.headers.get('cache-control'), 'no-store');
 });
@@ -135,6 +135,33 @@ test('a token-limited provider response returns an actionable error without expo
   assert.equal(doc.sections[0].text, 'Original source.');
 });
 
+test('valid off-target prose is an explicitly measured preview, and zero targets need no upstream request', async t => {
+  let calls = 0;
+  const { api, connection } = await setup(t, {}, (_req, res) => {
+    calls++;
+    res.end(JSON.stringify({ choices: [{ message: { content: '{"sections":[{"id":"edit","text":"Brief."}]}' } }] }));
+  });
+  await api('/api/connection', { method: 'PUT', body: connection });
+  const preview = await api('/api/rewrite', { body: doc });
+  assert.equal(preview.status, 200);
+  assert.equal(calls, 3);
+  assert.deepEqual(preview.data.lengths, [{ id: 'edit', target: 4, actual: 1, tolerance: 2, met: false }]);
+  assert.match(preview.data.warnings[0], /Target not reached/);
+  assert.deepEqual(preview.data.sections, [{ id: 'edit', text: 'Brief.' }]);
+  const zero = { ...doc, sections: doc.sections.map(section => ({ ...section, target: section.locked ? 100 : 0 })) };
+  const removed = await api('/api/rewrite', { body: zero });
+  assert.equal(removed.status, 200);
+  assert.equal(calls, 3);
+  assert.deepEqual(removed.data.sections, [{ id: 'edit', text: '' }]);
+  assert.deepEqual(removed.data.lengths, [{ id: 'edit', target: 0, actual: 0, tolerance: 0, met: true }]);
+  const allZero = { ...doc, budget: 0, sections: doc.sections.map(section => ({ ...section, locked: false, target: 0 })) };
+  const empty = await api('/api/rewrite', { body: allZero });
+  assert.equal(empty.status, 200);
+  assert.deepEqual(empty.data.sections, [{ id: 'edit', text: '' }, { id: 'keep', text: '' }]);
+  assert.equal(calls, 3);
+  assert.equal(doc.sections[0].text, 'Original source.');
+});
+
 test('disconnecting a client cancels the upstream request', async t => {
   let notifyStarted;
   let notifyClosed;
@@ -160,7 +187,7 @@ test('API rejects malformed, oversized, and wrong-type bodies safely; timeouts a
   assert.equal(malformed.status, 400);
   const wrongType = await fetch(`${baseUrl}/api/connection`, { method: 'PUT', headers: { ...headers, 'Content-Type': 'text/plain' }, body: '{}' });
   assert.equal(wrongType.status, 415);
-  const large = await fetch(`${baseUrl}/api/connection`, { method: 'PUT', headers, body: JSON.stringify({ apiKey: 'x'.repeat(768 * 1024) }) });
+  const large = await fetch(`${baseUrl}/api/connection`, { method: 'PUT', headers, body: JSON.stringify({ apiKey: 'x'.repeat(2 * 1024 * 1024 + 1) }) });
   assert.equal(large.status, 413);
   await api('/api/connection', { method: 'PUT', body: connection });
   const timeout = await api('/api/rewrite', { body: doc });

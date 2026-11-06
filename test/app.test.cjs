@@ -502,3 +502,107 @@ test('releasing kept wording beside a slider enables the next automatic rewrite 
   const request = app.requests.find(r => r.url === '/api/rewrite');
   assert.equal(JSON.parse(request.body).sections[0].locked, false);
 });
+
+test('both below-target and above-target previews report the deviation and remain editorially acceptable', async () => {
+  for (const words of [80, 120]) {
+    const app = await launch();
+    app.importText('source '.repeat(100)); await app.configure();
+    app.respond(async () => response({ sections: [{ id: 'section-1', text: 'draft '.repeat(words) }] }));
+    await app.get('rewrite').click();
+    assert.match(app.get('budget-status').textContent, new RegExp(`20 ${words < 100 ? 'below' : 'above'} target`));
+    assert.match(app.get('rewrite-status').textContent, /Target not reached/);
+    assert.equal(app.get('accept-all').disabled, false);
+    app.get('accept-all').click();
+    assert.equal(app.project().draft, null);
+    assert.equal(require('../web/document.js').counts(app.project()).accepted, words);
+  }
+});
+
+test('matching the total still exposes incorrect section proportions and protected target gaps', async () => {
+  const app = await launch();
+  app.importText('# Background\n' + 'background '.repeat(50) + '\n# Methods\n' + 'method '.repeat(50));
+  await app.configure();
+  app.respond(async () => response({ sections: [{ id: 'section-1', text: 'background '.repeat(90) }, { id: 'section-2', text: 'method '.repeat(10) }] }));
+  await app.get('rewrite').click();
+  assert.match(app.get('working-count').textContent, /100 \/ 100/);
+  assert.match(app.get('budget-status').textContent, /2 sections off target/);
+  assert.match(app.get('meta-section-1').textContent, /50.0% target \/ 90.0% actual/);
+  const protectedApp = await keptReview();
+  const protectedBefore = protectedApp.project().draft.sections[0].text;
+  protectedApp.respond(async options => response({ sections: JSON.parse(options.body).sections.filter(s => !s.locked).map(s => ({ id: s.id, text: 'method '.repeat(s.target) })) }));
+  await protectedApp.get('rewrite').click();
+  assert.match(protectedApp.get('rewrite-status').textContent, /Target not reached in 1 section/);
+  assert.match(protectedApp.get('rewrite-protection').textContent, /Background.*actual.*target/);
+  assert.equal(protectedApp.project().draft.sections.find(s => s.id === 'section-1').text, protectedBefore);
+});
+
+test('a custom empty Conclusion section gets a positive target and generates from the imported document', async () => {
+  const app = await populated();
+  app.get('total-number').value = '100'; app.get('total-number').fire('change');
+  app.get('add-section').click();
+  assert.equal(app.get('add-section-dialog').open, true);
+  assert.ok(Number(app.get('add-section-target').value) > 0);
+  app.get('add-section-title').value = 'Conclusion';
+  app.get('add-section-target').value = '30';
+  app.get('add-section-form').fire('submit');
+  assert.equal(app.project().sections[2].title, 'Conclusion');
+  assert.equal(app.project().sections[2].text, '');
+  assert.equal(app.project().sections[2].target, 30);
+  app.respond(async options => response({ sections: JSON.parse(options.body).sections.filter(s => !s.locked).map(s => ({ id: s.id, text: 'conclusion '.repeat(s.target) })) }));
+  await app.get('rewrite').click();
+  const payload = JSON.parse(app.requests.filter(r => r.url === '/api/rewrite').at(-1).body);
+  assert.ok(payload.sections[0].text.includes('Café evidence'), 'the imported material remains context');
+  assert.equal(payload.sections[2].title, 'Conclusion');
+  assert.equal(payload.sections[2].text, '');
+  assert.equal(app.project().sections[2].text, '', 'new text remains a proposal');
+  assert.equal(require('../web/document.js').count(app.project().draft.sections.find(s => s.id === 'section-3').text), 30);
+  assert.match(app.get('rewrite-status').textContent, /Section targets reached/);
+});
+
+test('a blank draft requires source or an explicit writing brief before model generation', async () => {
+  const app = await launch(); await app.configure();
+  await app.get('rewrite').click();
+  assert.equal(app.requests.filter(r => r.url === '/api/rewrite').length, 0);
+  assert.match(app.get('rewrite-status').textContent, /source text or.*writing brief/i);
+  app.get('instructions').value = 'Draft an explanatory article about library room bookings.';
+  app.get('instructions').fire('input');
+  await app.get('rewrite').click();
+  assert.equal(app.requests.filter(r => r.url === '/api/rewrite').length, 1);
+});
+
+test('a zero total renders finite controls and stages omission without altering accepted prose', async () => {
+  const app = await populated();
+  const before = app.project().sections.map(section => section.text);
+  app.get('total-number').value = '0'; app.get('total-number').fire('change');
+  assert.equal(app.project().budget, 0);
+  assert.ok(app.project().sections.every(section => section.target === 0));
+  assert.equal(app.get('boundary-0').disabled, true);
+  for (const id of ['segment-section-1', 'segment-section-2', 'boundary-0']) {
+    assert.ok(Object.values(app.get(id).style).every(value => !/NaN|Infinity/.test(value)));
+  }
+  app.respond(async options => response({ sections: JSON.parse(options.body).sections.map(section => ({ id: section.id, text: '' })) }));
+  await app.get('rewrite').click();
+  assert.deepEqual(app.project().sections.map(section => section.text), before);
+  assert.match(app.get('rewrite-status').textContent, /Section targets reached.*0 actual \/ 0 target/);
+  app.get('accept-all').click();
+  assert.ok(app.project().sections.every(section => section.text === ''));
+  assert.equal(app.project().shelf.length, 2);
+});
+
+test('a large exported project can be read back through the file picker with both text sides and shelf intact', async () => {
+  const D = require('../web/document.js');
+  const state = D.create();
+  state.sections[0].text = '\u0001'.repeat(299000);
+  state.draft = { sections: [{ id: 'section-1', text: '\u0002'.repeat(299000) }] };
+  state.shelf = [{ id: 'shelf-1', sectionId: 'section-1', sectionTitle: 'Draft', text: '\u0003'.repeat(299000) }];
+  const app = await launch(new Map([[STORAGE, D.serialize(state)]]));
+  const exported = JSON.stringify(app.project());
+  const size = Buffer.byteLength(exported);
+  assert.ok(size > 4 * 1024 * 1024 && size < 6 * 1024 * 1024, 'exercise the full escaped-project envelope');
+  const imported = await launch();
+  imported.get('import-file').files = [{ name: 'wordshift-project.json', size, text: async () => exported }];
+  await imported.get('import-file').fire('change');
+  assert.match(imported.get('import-message').textContent, /Loaded/);
+  imported.get('import-form').fire('submit');
+  assert.deepEqual(imported.project(), D.validate(state));
+});

@@ -33,7 +33,7 @@ state = doc.allocate(state, 'section-2', 100);
 assert.equal(state.budget, 400);
 assert.equal(state.sections[0].target, 300);
 assert.equal(doc.setBudget(state, 600).budget, 600);
-for (const invalid of [49, 20001, NaN, Infinity, 100.5, '500']) unchanged(state, current => doc.setBudget(current, invalid));
+for (const invalid of [-1, 20001, NaN, Infinity, 100.5, '500']) unchanged(state, current => doc.setBudget(current, invalid));
 
 state = doc.setText(two(), 'section-1', 'Start old center remove ending.');
 state = doc.setText(state, 'section-2', 'Second old conclusion.');
@@ -84,11 +84,11 @@ const reconsidered = doc.stage(released, [{ id: 'section-2', text: 'Second new c
 assert.equal(doc.workingText(reconsidered, 'section-1'), before.sections[0].text);
 assert.equal(doc.workingText(reconsidered, 'section-2'), 'Second new conclusion.');
 const tooLong = doc.stage(doc.setBudget(doc.create(), 50), [{ id: 'section-1', text: 'word '.repeat(51) }]);
-unchanged(tooLong, current => doc.acceptAll(current));
+assert.equal(doc.counts(doc.acceptAll(tooLong)).accepted, 51, 'a target is not an acceptance ceiling');
 assert.equal(doc.pending(doc.stage(doc.create(), [{ id: 'section-1', text: '' }])).length, 0);
 assert.equal(doc.stage(doc.create(), [{ id: 'section-1', text: '' }]).draft, null);
 for (const proposals of [[], [{ id: 'section-1', text: '' }, { id: 'section-1', text: '' }], [{ id: 'section-2', text: '' }], [{ id: 'section-1', text: null }]]) unchanged(initial, current => doc.stage(current, proposals));
-unchanged(two(), current => doc.stage(current, [{ id: 'section-1', text: 'x'.repeat(60000) }, { id: 'section-2', text: 'y'.repeat(60000) }]));
+unchanged(two(), current => doc.stage(current, [{ id: 'section-1', text: 'x'.repeat(150001) }, { id: 'section-2', text: 'y'.repeat(150001) }]));
 
 const contaminated = { ...before, apiKey: 'secret-key', history: ['secret'], sections: before.sections.map(item => ({ ...item, credentials: 'secret' })), draft: { apiKey: 'secret', sections: before.draft.sections.map(item => ({ ...item, token: 'secret' })) } };
 assert.deepEqual(doc.validate(contaminated), before);
@@ -98,7 +98,7 @@ for (const patch of [{ version: 2 }, { mode: 'other' }, { budget: 50 }, { sectio
 assert.throws(() => doc.validate({ ...two(), sections: [two().sections[0], two().sections[0]] }));
 assert.throws(() => doc.validate({ ...initial, sections: [{ ...initial.sections[0], id: '__proto__' }] }));
 assert.throws(() => doc.validate({ ...initial, sections: [{ ...initial.sections[0], locked: 1 }] }));
-unchanged(initial, current => doc.setText(current, 'section-1', 'x'.repeat(100001)));
+unchanged(initial, current => doc.setText(current, 'section-1', 'x'.repeat(300001)));
 
 const plain = 'First paragraph.\n\n  Exact whitespace\r\n';
 assert.equal(doc.importText(plain).sections[0].text, plain);

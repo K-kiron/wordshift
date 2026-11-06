@@ -55,9 +55,9 @@ class Element {
     while (document.parentElement) document = document.parentElement;
     document.activeElement = this;
   }
-  scrollIntoView() {}
+  scrollIntoView() { this.scrollCalls = (this.scrollCalls || 0) + 1; }
   showModal() { this.open = true; }
-  close() { this.open = false; }
+  close() { this.open = false; this.fire('close'); }
   click() { if (!this.disabled) return this.fire('click'); }
   blur() { this.fire('blur'); }
   fire(name, event = {}) {
@@ -94,7 +94,8 @@ async function launch(storage = new Map()) {
   document.innerHTML = fs.readFileSync(path.join(__dirname, '../web/index.html'), 'utf8');
   document.getElementById = id => document.querySelector(`[id="${id}"]`);
   document.createElement = tag => new Element(tag);
-  const requests = [], exports = [];
+  const requests = [], exports = [], timers = new Map();
+  let clock = 0, timerId = 0;
   let rewriteResponse = async options => response({ sections: JSON.parse(options.body).sections.filter(s => !s.locked).map(s => ({ id: s.id, text: s.text + ' Carefully revised.' })) });
   let connection = { configured: false, hasKey: false };
   class BrowserURL extends URL {
@@ -103,7 +104,8 @@ async function launch(storage = new Map()) {
   }
   const context = vm.createContext({
     document, console, URL: BrowserURL, AbortController,
-    setTimeout: () => 1, clearTimeout() {},
+    setTimeout: (callback, delay) => { const id = ++timerId; timers.set(id, { callback, due: clock + delay }); return id; },
+    clearTimeout: id => timers.delete(id),
     localStorage: { getItem: key => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, String(value)) },
     Blob: class { constructor(parts) { this.parts = parts; } },
     fetch: async (url, options) => {
@@ -140,7 +142,12 @@ async function launch(storage = new Map()) {
     get('api-key').value = 'secret-test-key';
     await get('connection-form').fire('submit');
   };
-  return { get, document, storage, requests, exports, context, project, importText, edit, configure, respond: fn => { rewriteResponse = fn; } };
+  const advance = async milliseconds => {
+    clock += milliseconds;
+    for (const [id, timer] of timers) if (timer.due <= clock) { timers.delete(id); timer.callback(); }
+    await flush();
+  };
+  return { get, document, storage, requests, exports, context, project, importText, edit, configure, advance, respond: fn => { rewriteResponse = fn; } };
 }
 
 async function populated() {
@@ -270,4 +277,332 @@ test('equivalent endpoint spelling with a blank key keeps the server-held creden
   await app.get('connection-form').fire('submit');
   const latest = app.requests.filter(r => r.url === '/api/connection').at(-1);
   assert.equal(Object.hasOwn(JSON.parse(latest.body), 'apiKey'), false, 'canonical-equivalent URLs must not replace an existing key with an empty string');
+});
+
+test('shelf omissions survive reload, restore as reviewable suggestions, and Undo restores the shelf', async () => {
+  const app = await populated();
+  app.respond(async options => response({ sections: JSON.parse(options.body).sections.filter(s => !s.locked).map(s => ({ id: s.id, text: s.id === 'section-1' ? 'Café evidence.' : s.text })) }));
+  await app.get('rewrite').click();
+  app.get('accept-all').click();
+  const omitted = app.project();
+  assert.equal(omitted.shelf.length, 1);
+  assert.match(app.get('shelf-summary').textContent, /Shelf \(1\)/);
+  const restoredApp = await launch(new Map(app.storage));
+  const accepted = restoredApp.project().sections[0].text;
+  restoredApp.document.querySelector('[data-restore]').click();
+  const restored = restoredApp.project();
+  assert.equal(restored.sections[0].text, accepted, 'restoration cannot silently accept text');
+  assert.equal(restored.shelf.length, 0);
+  assert.ok(restored.draft.sections[0].text.includes(omitted.shelf[0].text));
+  assert.ok(restoredApp.document.querySelectorAll('[data-select-section]').every(button => !/[\r\n]/.test(button.textContent)), 'paragraph breaks belong to document flow rather than inside inline buttons');
+  assert.ok(restoredApp.document.querySelector('.section-copy').textContent.includes('\n\n'), 'the restored paragraph break is preserved');
+  assert.ok(restoredApp.document.querySelector('[data-decision="accept"]'));
+  restoredApp.get('undo').click();
+  assert.deepEqual(restoredApp.project(), omitted);
+  restoredApp.document.querySelector('[data-shelf-remove]').click();
+  assert.equal(restoredApp.project().shelf.length, 0);
+  restoredApp.get('undo').click();
+  assert.deepEqual(restoredApp.project(), omitted);
+});
+
+test('shelf renders prose safely and disables restore while every destination is locked', async () => {
+  const project = { ...require('../web/document.js').create(), shelf: [{ id: 'shelf-1', sectionId: 'section-1', sectionTitle: '<script>title</script>', text: '<img src=x onerror=alert(1)>' }] };
+  project.sections[0].locked = true;
+  const app = await launch(new Map([[STORAGE, JSON.stringify(project)]]));
+  assert.equal(app.get('shelf-items').querySelector('img'), null);
+  assert.equal(app.get('shelf-items').querySelector('script'), null);
+  assert.ok(app.get('shelf-items').textContent.includes(project.shelf[0].text));
+  assert.equal(app.document.querySelector('[data-restore]').disabled, true);
+});
+
+test('range gestures cannot make Undo discard intervening prose', async () => {
+  for (const end of ['pointerup', 'pointercancel', 'blur', 'unrelated-edit']) {
+    const app = await launch(), range = app.get('total-range');
+    range.fire('pointerdown');
+    if (end !== 'unrelated-edit') range.fire(end);
+    app.edit('Manual writing must survive budget Undo.');
+    range.value = '750'; range.fire('input'); range.fire('change');
+    app.get('undo').click();
+    assert.equal(app.project().budget, 500, end);
+    assert.equal(app.project().sections[0].text, 'Manual writing must survive budget Undo.', end);
+  }
+  const app = await launch(), range = app.get('total-range');
+  range.value = '600'; range.fire('input');
+  app.edit('An edit before the range change event.');
+  range.value = '700'; range.fire('input'); range.fire('change');
+  app.get('undo').click();
+  assert.equal(app.project().budget, 600);
+  assert.equal(app.project().sections[0].text, 'An edit before the range change event.');
+});
+
+test('candidate checks never save settings, including failed checks', async () => {
+  const app = await populated(), original = app.context.fetch;
+  const puts = () => app.requests.filter(r => r.url === '/api/connection' && r.method === 'PUT');
+  const savedCount = puts().length;
+  app.get('connection-open').click(); app.get('model-id').value = 'candidate-model';
+  await app.get('test-connection').click();
+  const sent = app.requests.find(r => r.url === '/api/connection/test');
+  assert.equal(JSON.parse(sent.body).model, 'candidate-model');
+  assert.equal(Object.hasOwn(JSON.parse(sent.body), 'apiKey'), false);
+  assert.equal(puts().length, savedCount);
+  assert.equal(app.get('connection-label').textContent, 'fake-compatible-model');
+  app.context.fetch = async (url, options) => url === '/api/connection/test' ? response({ error: { message: 'Candidate unavailable' } }, false) : original(url, options);
+  await app.get('test-connection').click();
+  assert.match(app.get('connection-message').textContent, /Candidate unavailable/);
+  app.document.querySelector('[data-close="connection-dialog"]').click();
+  assert.equal(app.get('connection-label').textContent, 'fake-compatible-model');
+  assert.equal(puts().length, savedCount);
+});
+
+test('late connection checks cannot update closed or edited settings', async () => {
+  for (const action of ['close', 'edit']) {
+    const app = await populated(), original = app.context.fetch;
+    let complete, sent;
+    app.context.fetch = (url, options) => {
+      if (url !== '/api/connection/test') return original(url, options);
+      sent = options;
+      return new Promise(resolve => { complete = () => resolve(response({ modelFound: true })); });
+    };
+    app.get('connection-open').click();
+    const running = app.get('test-connection').click(); await flush();
+    if (action === 'close') app.document.querySelector('[data-close="connection-dialog"]').click();
+    else { app.get('model-id').value = 'newer-candidate'; app.get('model-id').fire('input'); }
+    const message = app.get('connection-message').textContent;
+    assert.equal(sent.signal.aborted, true);
+    complete(); await running;
+    assert.equal(app.get('connection-message').textContent, message);
+    assert.equal(app.get('test-connection').disabled, false);
+  }
+});
+
+test('file reads cannot overwrite newer files, typed prose, or a closed import', async () => {
+  for (const action of ['new-file', 'clear', 'typing', 'close']) {
+    const app = await launch(), input = app.get('import-file');
+    let complete;
+    input.files = [{ name: 'old.md', size: 50, text: () => new Promise(resolve => { complete = resolve; }) }];
+    const reading = input.fire('change');
+    if (action === 'new-file') {
+      input.files = [{ name: 'new.md', size: 50, text: async () => 'Latest writing.' }];
+      await input.fire('change');
+    } else if (action === 'clear') { input.files = []; await input.fire('change'); }
+    else if (action === 'typing') { app.get('import-text').value = 'Typed writing.'; app.get('import-text').fire('input'); }
+    else app.document.querySelector('[data-close="import-dialog"]').click();
+    const text = app.get('import-text').value, message = app.get('import-message').textContent;
+    complete('Stale file contents.'); await reading;
+    assert.equal(app.get('import-text').value, text, action);
+    assert.equal(app.get('import-message').textContent, message, action);
+  }
+});
+
+test('connection saves are serialized while a response is pending', async () => {
+  const app = await populated(), original = app.context.fetch;
+  let complete, writes = 0;
+  app.context.fetch = (url, options) => {
+    if (url !== '/api/connection' || options.method !== 'PUT') return original(url, options);
+    writes++;
+    return new Promise(resolve => { complete = () => original(url, options).then(resolve); });
+  };
+  app.get('connection-open').click(); app.get('model-id').value = 'next-model';
+  const saving = app.get('connection-form').fire('submit'); await flush();
+  assert.equal(app.get('disconnect').disabled, true);
+  assert.equal(app.get('test-connection').disabled, true);
+  assert.equal(app.get('model-id').disabled, true);
+  await app.get('connection-form').fire('submit');
+  assert.equal(writes, 1);
+  complete(); await saving;
+  assert.equal(app.get('connection-label').textContent, 'next-model');
+  assert.equal(app.get('disconnect').disabled, false);
+});
+
+test('import cannot submit the previous text while a selected file is loading', async () => {
+  const app = await launch(), input = app.get('import-file');
+  app.get('import-text').value = 'Previous text';
+  let complete;
+  input.files = [{ name: 'next.md', size: 30, text: () => new Promise(resolve => { complete = resolve; }) }];
+  const reading = input.fire('change');
+  app.get('import-form').fire('submit');
+  assert.equal(app.project().sections[0].text, '');
+  assert.match(app.get('import-message').textContent, /finish loading/);
+  complete('Selected file text'); await reading;
+  app.get('import-form').fire('submit');
+  assert.equal(app.project().sections[0].text, 'Selected file text');
+});
+
+async function keptReview() {
+  const D = require('../web/document.js');
+  const state = D.importText('# Background\nOriginal background.\n\n# Methods\nOriginal methods.');
+  state.sections[0].kept = true;
+  state.draft = { sections: [{ id: 'section-1', text: 'Original background. Previously restored wording.' }] };
+  const app = await launch(new Map([[STORAGE, JSON.stringify(state)]]));
+  await app.configure();
+  app.get('review-section').value = 'section-1'; app.get('review-section').fire('change');
+  app.get('auto-rewrite').checked = true; app.get('auto-rewrite').fire('change');
+  return app;
+}
+
+test('automatic drag rewrites expose fresh sections instead of leaving a kept section filter selected', async () => {
+  for (const order of [['pointerup', 'change'], ['change', 'pointerup']]) {
+    const app = await keptReview(), before = app.project();
+    app.respond(async () => response({ sections: [{ id: 'section-2', text: 'Updated methods for the new allocation.' }] }));
+    const range = app.get('total-range');
+    range.value = '700'; range.fire('input');
+    await app.advance(700);
+    assert.equal(app.requests.filter(r => r.url === '/api/rewrite').length, 0, 'moving the control does not spend on every input');
+    for (const event of order) range.fire(event);
+    await app.advance(649);
+    assert.equal(app.requests.filter(r => r.url === '/api/rewrite').length, 0);
+    await app.advance(1);
+    const requests = app.requests.filter(r => r.url === '/api/rewrite');
+    assert.equal(requests.length, 1, 'both browser event orders send exactly one settled rewrite');
+    assert.equal(JSON.parse(requests[0].body).sections[0].locked, true);
+    assert.equal(app.project().draft.sections.find(s => s.id === 'section-1').text, before.draft.sections[0].text);
+    assert.equal(app.get('review-section').value, 'all', 'fresh edits cannot stay hidden by the previous protected-section filter');
+    assert.match(app.get('change-review').textContent, /Updated methods/);
+    assert.equal(app.document.querySelector('.selected').dataset.reviewId, 'section-2', 'the first refreshed change is selected');
+    assert.equal(app.document.querySelector('.selected').scrollCalls, 1, 'the refreshed card becomes visible even if the previous scroll position hid it');
+    assert.match(app.get('rewrite-protection').textContent, /Background/);
+  }
+});
+
+test('rapid allocation changes debounce and unchanged model output does not announce stale suggestions as new', async () => {
+  const app = await keptReview(), range = app.get('total-range');
+  app.respond(async options => response({ sections: JSON.parse(options.body).sections.filter(s => !s.locked).map(s => ({ id: s.id, text: s.text })) }));
+  range.value = '600'; range.fire('input'); range.fire('change');
+  await app.advance(400);
+  range.value = '750'; range.fire('input'); range.fire('change');
+  await app.advance(649);
+  assert.equal(app.requests.filter(r => r.url === '/api/rewrite').length, 0);
+  await app.advance(1);
+  assert.equal(app.requests.filter(r => r.url === '/api/rewrite').length, 1);
+  assert.match(app.get('rewrite-status').textContent, /no new wording/i);
+  assert.equal(app.project().draft.sections[0].text, 'Original background. Previously restored wording.');
+});
+
+test('all-protected allocations explain the block instead of leaving an automatic request queued', async () => {
+  const app = await keptReview();
+  app.document.querySelector('[data-keep="section-2"]').click();
+  const range = app.get('total-range'); range.value = '800'; range.fire('input'); range.fire('change');
+  await app.advance(650);
+  assert.equal(app.requests.filter(r => r.url === '/api/rewrite').length, 0);
+  assert.match(app.get('rewrite-status').textContent, /all sections.*kept or locked/i);
+  assert.doesNotMatch(app.get('rewrite-status').textContent, /will start|requesting/i);
+  await app.get('rewrite').click();
+  assert.match(app.get('rewrite-status').textContent, /all sections.*kept or locked/i);
+});
+
+test('releasing kept wording beside a slider enables the next automatic rewrite without accepting its pending text', async () => {
+  const app = await keptReview();
+  const before = app.project();
+  app.document.querySelector('[data-release-wording="section-1"]').click();
+  const released = app.project();
+  assert.equal(released.sections[0].kept, false);
+  assert.equal(released.sections[0].text, before.sections[0].text);
+  assert.deepEqual(released.draft, before.draft);
+  await app.advance(650);
+  const request = app.requests.find(r => r.url === '/api/rewrite');
+  assert.equal(JSON.parse(request.body).sections[0].locked, false);
+});
+
+test('both below-target and above-target previews report the deviation and remain editorially acceptable', async () => {
+  for (const words of [80, 120]) {
+    const app = await launch();
+    app.importText('source '.repeat(100)); await app.configure();
+    app.respond(async () => response({ sections: [{ id: 'section-1', text: 'draft '.repeat(words) }] }));
+    await app.get('rewrite').click();
+    assert.match(app.get('budget-status').textContent, new RegExp(`20 ${words < 100 ? 'below' : 'above'} target`));
+    assert.match(app.get('rewrite-status').textContent, /Target not reached/);
+    assert.equal(app.get('accept-all').disabled, false);
+    app.get('accept-all').click();
+    assert.equal(app.project().draft, null);
+    assert.equal(require('../web/document.js').counts(app.project()).accepted, words);
+  }
+});
+
+test('matching the total still exposes incorrect section proportions and protected target gaps', async () => {
+  const app = await launch();
+  app.importText('# Background\n' + 'background '.repeat(50) + '\n# Methods\n' + 'method '.repeat(50));
+  await app.configure();
+  app.respond(async () => response({ sections: [{ id: 'section-1', text: 'background '.repeat(90) }, { id: 'section-2', text: 'method '.repeat(10) }] }));
+  await app.get('rewrite').click();
+  assert.match(app.get('working-count').textContent, /100 \/ 100/);
+  assert.match(app.get('budget-status').textContent, /2 sections off target/);
+  assert.match(app.get('meta-section-1').textContent, /50.0% target \/ 90.0% actual/);
+  const protectedApp = await keptReview();
+  const protectedBefore = protectedApp.project().draft.sections[0].text;
+  protectedApp.respond(async options => response({ sections: JSON.parse(options.body).sections.filter(s => !s.locked).map(s => ({ id: s.id, text: 'method '.repeat(s.target) })) }));
+  await protectedApp.get('rewrite').click();
+  assert.match(protectedApp.get('rewrite-status').textContent, /Target not reached in 1 section/);
+  assert.match(protectedApp.get('rewrite-protection').textContent, /Background.*actual.*target/);
+  assert.equal(protectedApp.project().draft.sections.find(s => s.id === 'section-1').text, protectedBefore);
+});
+
+test('a custom empty Conclusion section gets a positive target and generates from the imported document', async () => {
+  const app = await populated();
+  app.get('total-number').value = '100'; app.get('total-number').fire('change');
+  app.get('add-section').click();
+  assert.equal(app.get('add-section-dialog').open, true);
+  assert.ok(Number(app.get('add-section-target').value) > 0);
+  app.get('add-section-title').value = 'Conclusion';
+  app.get('add-section-target').value = '30';
+  app.get('add-section-form').fire('submit');
+  assert.equal(app.project().sections[2].title, 'Conclusion');
+  assert.equal(app.project().sections[2].text, '');
+  assert.equal(app.project().sections[2].target, 30);
+  app.respond(async options => response({ sections: JSON.parse(options.body).sections.filter(s => !s.locked).map(s => ({ id: s.id, text: 'conclusion '.repeat(s.target) })) }));
+  await app.get('rewrite').click();
+  const payload = JSON.parse(app.requests.filter(r => r.url === '/api/rewrite').at(-1).body);
+  assert.ok(payload.sections[0].text.includes('Café evidence'), 'the imported material remains context');
+  assert.equal(payload.sections[2].title, 'Conclusion');
+  assert.equal(payload.sections[2].text, '');
+  assert.equal(app.project().sections[2].text, '', 'new text remains a proposal');
+  assert.equal(require('../web/document.js').count(app.project().draft.sections.find(s => s.id === 'section-3').text), 30);
+  assert.match(app.get('rewrite-status').textContent, /Section targets reached/);
+});
+
+test('a blank draft requires source or an explicit writing brief before model generation', async () => {
+  const app = await launch(); await app.configure();
+  await app.get('rewrite').click();
+  assert.equal(app.requests.filter(r => r.url === '/api/rewrite').length, 0);
+  assert.match(app.get('rewrite-status').textContent, /source text or.*writing brief/i);
+  app.get('instructions').value = 'Draft an explanatory article about library room bookings.';
+  app.get('instructions').fire('input');
+  await app.get('rewrite').click();
+  assert.equal(app.requests.filter(r => r.url === '/api/rewrite').length, 1);
+});
+
+test('a zero total renders finite controls and stages omission without altering accepted prose', async () => {
+  const app = await populated();
+  const before = app.project().sections.map(section => section.text);
+  app.get('total-number').value = '0'; app.get('total-number').fire('change');
+  assert.equal(app.project().budget, 0);
+  assert.ok(app.project().sections.every(section => section.target === 0));
+  assert.equal(app.get('boundary-0').disabled, true);
+  for (const id of ['segment-section-1', 'segment-section-2', 'boundary-0']) {
+    assert.ok(Object.values(app.get(id).style).every(value => !/NaN|Infinity/.test(value)));
+  }
+  app.respond(async options => response({ sections: JSON.parse(options.body).sections.map(section => ({ id: section.id, text: '' })) }));
+  await app.get('rewrite').click();
+  assert.deepEqual(app.project().sections.map(section => section.text), before);
+  assert.match(app.get('rewrite-status').textContent, /Section targets reached.*0 actual \/ 0 target/);
+  app.get('accept-all').click();
+  assert.ok(app.project().sections.every(section => section.text === ''));
+  assert.equal(app.project().shelf.length, 2);
+});
+
+test('a large exported project can be read back through the file picker with both text sides and shelf intact', async () => {
+  const D = require('../web/document.js');
+  const state = D.create();
+  state.sections[0].text = '\u0001'.repeat(299000);
+  state.draft = { sections: [{ id: 'section-1', text: '\u0002'.repeat(299000) }] };
+  state.shelf = [{ id: 'shelf-1', sectionId: 'section-1', sectionTitle: 'Draft', text: '\u0003'.repeat(299000) }];
+  const app = await launch(new Map([[STORAGE, D.serialize(state)]]));
+  const exported = JSON.stringify(app.project());
+  const size = Buffer.byteLength(exported);
+  assert.ok(size > 4 * 1024 * 1024 && size < 6 * 1024 * 1024, 'exercise the full escaped-project envelope');
+  const imported = await launch();
+  imported.get('import-file').files = [{ name: 'wordshift-project.json', size, text: async () => exported }];
+  await imported.get('import-file').fire('change');
+  assert.match(imported.get('import-message').textContent, /Loaded/);
+  imported.get('import-form').fire('submit');
+  assert.deepEqual(imported.project(), D.validate(state));
 });

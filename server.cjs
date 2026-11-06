@@ -32,13 +32,13 @@ function readJson(req) {
     const chunks = [];
     req.on('data', chunk => {
       size += chunk.length;
-      if (size > 768 * 1024) {
+      if (size > 2 * 1024 * 1024) {
         reject(new ProviderError('request_too_large', 'The request exceeds the allowed size.', 413));
         chunks.length = 0;
       } else chunks.push(chunk);
     });
     req.on('end', () => {
-      if (size > 768 * 1024) return;
+      if (size > 2 * 1024 * 1024) return;
       try { resolve(JSON.parse(Buffer.concat(chunks).toString('utf8'))); }
       catch { reject(new ProviderError('invalid_json', 'The request body is not valid JSON.')); }
     });
@@ -59,7 +59,7 @@ function localRequest(req, server) {
   return !req.headers['sec-fetch-site'] || ['same-origin', 'none'].includes(req.headers['sec-fetch-site']);
 }
 
-function createServer({ rootDir = __dirname, providerTimeoutMs = 60000 } = {}) {
+function createServer({ rootDir = __dirname, providerTimeoutMs = 300000 } = {}) {
   let connection = null;
   const csrfToken = crypto.randomBytes(32).toString('hex');
   const server = http.createServer(async (req, res) => {
@@ -96,12 +96,17 @@ function createServer({ rootDir = __dirname, providerTimeoutMs = 60000 } = {}) {
           json(res, 200, { connection: publicConnection(connection) });
           return;
         }
-        if (req.method === 'POST' && ['/api/connection/test', '/api/rewrite'].includes(pathname)) {
+        if (req.method === 'POST' && pathname === '/api/connection/test') {
+          const hasBody = req.headers['transfer-encoding'] !== undefined || Number(req.headers['content-length'] || 0) > 0;
+          const candidate = hasBody ? validateConnection(await readJson(req), connection) : connection;
+          if (!candidate) throw new ProviderError('connection_required', 'Connect a model before testing.', 409);
+          json(res, 200, await testConnection(candidate, options));
+          return;
+        }
+        if (req.method === 'POST' && pathname === '/api/rewrite') {
           if (!connection) throw new ProviderError('connection_required', 'Connect a model before rewriting or testing.', 409);
           const activeConnection = connection;
-          const result = pathname === '/api/rewrite'
-            ? await rewrite(activeConnection, validateRewrite(await readJson(req)), options)
-            : await testConnection(activeConnection, options);
+          const result = await rewrite(activeConnection, validateRewrite(await readJson(req)), options);
           json(res, 200, result);
           return;
         }

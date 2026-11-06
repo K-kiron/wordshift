@@ -50,25 +50,32 @@
   }
   function autoRequest() {
     clearTimeout(timer);timer=null;
-    if(!$('auto-rewrite').checked||!connection.configured)return;
+    if(!$('auto-rewrite').checked)return status('Allocation updated. Use Rewrite to budget to revise the text.');
+    if(!connection.configured)return status('Allocation updated. Connect a model to revise the text.');
+    if(state.sections.every(s=>s.locked||s.kept))return status('All sections are kept or locked. Release wording or unlock a section to rewrite it.');
     status('Allocation changed. A rewrite will start when the controls settle.');
     timer=setTimeout(()=>{timer=null;rewrite();},650);
+  }
+  function allocationFeedback() {
+    status($('auto-rewrite').checked?'Allocation updated. Release the control to request a revision.':'Allocation updated. Use Rewrite to budget to revise the text.');
   }
   async function rewrite() {
     clearTimeout(timer);timer=null;
     if(!connection.configured){connectionFields();$('connection-dialog').showModal();return;}
     if(!state.sections.some(s=>D.workingText(state,s.id).trim()))return notify('Import or write some text first. The model revises your source rather than inventing a document.',true);
-    if(!state.sections.some(s=>!s.locked&&!s.kept))return notify('All sections are kept or locked. Release a section before requesting another rewrite.');
+    if(!state.sections.some(s=>!s.locked&&!s.kept)){const message='All sections are kept or locked. Release wording or unlock a section to rewrite it.';status(message);return notify(message);}
     invalidate();const controller=new AbortController(), ticket={controller,revision};request=ticket;
     const payload={budget:state.budget,instructions:state.instructions,sections:state.sections.map(s=>({id:s.id,title:s.title,text:D.workingText(state,s.id),target:s.target,locked:s.locked||s.kept}))};
     status(`Requesting a revision from ${connection.model}… Your accepted draft is safe.`);renderActions();
     try {
       const result=await api('rewrite',{method:'POST',body:payload,signal:controller.signal});
       if(request!==ticket||revision!==ticket.revision)return;
+      const changedIds=new Set(result.sections.filter(section=>section.text!==D.workingText(state,section.id)).map(section=>section.id));
       const next=D.stage(state,result.sections);remember();state=next;revision++;request=null;save();
-      select(null);render();
-      const counts=D.counts(state), pending=D.pending(state).length;
-      status(pending?`Revision ready · ${counts.working} working words / ${state.budget} requested. Review the suggestions below.`:'The model kept your wording. There are no new changes to review.');
+      const pending=D.pending(state);scope='all';select(pending.find(change=>changedIds.has(change.sectionId))||pending[0]);render();
+      if(selected&&changedIds.has(selected.id))$('change-review').querySelector('.selected')?.scrollIntoView({block:'nearest'});
+      const counts=D.counts(state);
+      status(changedIds.size?`Revision ready · updated ${changedIds.size} section${changedIds.size===1?'':'s'} · ${counts.working} working words / ${state.budget} requested. All pending changes are shown below.`:`No new wording returned. ${pending.length?'Existing suggestions remain available for review.':'There are no changes to review.'}`);
     } catch(error) {
       if(request!==ticket)return;
       request=null;
@@ -85,15 +92,16 @@
   }
   function buildControls() {
     const ids=state.sections.map(s=>s.id).join('|');if(ids===controlIds)return;controlIds=ids;
-    $('section-controls').innerHTML=state.sections.map((s,i)=>`<div><div class="control-top"><label class="control-title" id="target-label-${s.id}" for="target-${s.id}"></label><button class="allocation-lock" data-lock="${s.id}" aria-label="Lock allocation for ${escape(s.title)}" aria-pressed="${s.locked}">Lock</button></div><div class="section-range-row"><input type="range" id="target-${s.id}" min="0" max="20000" aria-label="${escape(s.title)} word budget"><input type="number" id="number-${s.id}" min="0" max="20000" aria-label="${escape(s.title)} requested words"></div><p class="control-meta" id="meta-${s.id}"></p></div>`).join('');
+    $('section-controls').innerHTML=state.sections.map((s,i)=>`<div><div class="control-top"><label class="control-title" id="target-label-${s.id}" for="target-${s.id}"></label><button class="allocation-lock" data-release-wording="${s.id}" hidden>Release wording</button><button class="allocation-lock" data-lock="${s.id}" aria-label="Lock allocation for ${escape(s.title)}" aria-pressed="${s.locked}">Lock</button></div><div class="section-range-row"><input type="range" id="target-${s.id}" min="0" max="20000" aria-label="${escape(s.title)} word budget"><input type="number" id="number-${s.id}" min="0" max="20000" aria-label="${escape(s.title)} requested words"></div><p class="control-meta" id="meta-${s.id}"></p></div>`).join('');
     $('allocation-bar').innerHTML=state.sections.map((s,i)=>`<div class="allocation-segment tone-${i%6}" id="segment-${s.id}"><span></span><strong></strong></div>`).join('')+state.sections.slice(0,-1).map((s,i)=>`<button class="boundary" id="boundary-${i}" role="slider" aria-label="Transfer word budget between sections ${i+1} and ${i+2}" aria-valuemin="0">↔</button>`).join('');
     state.sections.forEach(s=>{
       const range=$(`target-${s.id}`);
-      range.oninput=()=>{startGesture();change(doc=>D.allocate(doc,s.id,Number(range.value)),{record:false});};range.onchange=endGesture;
+      range.oninput=()=>{startGesture();if(change(doc=>D.allocate(doc,s.id,Number(range.value)),{record:false}))allocationFeedback();};range.onchange=endGesture;
       range.onpointerup=endGesture;range.onpointercancel=endGesture;range.onblur=endGesture;
       numberInput(`number-${s.id}`,(doc,n)=>D.allocate(doc,s.id,n));
     });
     document.querySelectorAll('[data-lock]').forEach(button=>button.onclick=()=>change(doc=>D.updateSection(doc,button.dataset.lock,{locked:!doc.sections.find(s=>s.id===button.dataset.lock).locked})));
+    document.querySelectorAll('[data-release-wording]').forEach(button=>button.onclick=()=>{if(change(doc=>D.updateSection(doc,button.dataset.releaseWording,{kept:false})))autoRequest();});
     state.sections.slice(0,-1).forEach((section,index)=>{
       const handle=$(`boundary-${index}`), right=state.sections[index+1];
       handle.onkeydown=e=>{
@@ -107,7 +115,7 @@
         handle.setPointerCapture(e.pointerId);
         const move=event=>{
           const left=original.sections[index], next=original.sections[index+1], delta=Math.min(left.target,Math.max(-next.target,Math.round((x-event.clientX)/width*original.budget)));
-          change(()=>D.transfer(original,left.id,next.id,delta),{record:false});
+          if(change(()=>D.transfer(original,left.id,next.id,delta),{record:false}))allocationFeedback();
         };
         const finish=()=>{handle.removeEventListener('pointermove',move);handle.removeEventListener('pointerup',finish);handle.removeEventListener('pointercancel',finish);endGesture();};
         handle.addEventListener('pointermove',move);handle.addEventListener('pointerup',finish);handle.addEventListener('pointercancel',finish);
@@ -121,6 +129,9 @@
     $('working-count').textContent=`${counts.working} / ${state.budget}`;
     $('budget-status').textContent=counts.working>state.budget?`${counts.working-state.budget} words over budget`:`${state.budget-counts.working} words available`;
     $('accepted-count').textContent=`${counts.accepted} accepted words`;
+    const protectedSections=state.sections.filter(section=>section.kept||section.locked);
+    $('rewrite-protection').hidden=!protectedSections.length;
+    $('rewrite-protection').textContent=protectedSections.length?`Kept or locked: ${protectedSections.map(section=>section.title||'Untitled section').join(', ')}. Their budgets can change; release wording or unlock them to revise their text.`:'';
     document.querySelector('.usage').classList.toggle('over',counts.working>state.budget);
     let used=0;
     state.sections.forEach((section,i)=>{
@@ -132,6 +143,7 @@
       $(`meta-${section.id}`).textContent=`${counts.sections[section.id].working} actual / ${section.target} requested${section.kept?' · Wording kept':''}${section.locked?' · Locked':''}`;
       const segment=$(`segment-${section.id}`);segment.style.width=`${section.target/state.budget*100}%`;segment.querySelector('span').textContent=section.title;segment.querySelector('strong').textContent=section.target;
       const button=document.querySelector(`[data-lock="${section.id}"]`);button.setAttribute('aria-pressed',section.locked);button.setAttribute('aria-label',`Lock allocation for ${section.title}`);button.textContent=section.locked?'Locked':'Lock';
+      const release=document.querySelector(`[data-release-wording="${section.id}"]`);release.hidden=!section.kept;release.setAttribute('aria-label',`Release kept wording for ${section.title}`);
       used+=section.target;
       if(i<state.sections.length-1){const handle=$(`boundary-${i}`);handle.style.left=`${used/state.budget*100}%`;handle.disabled=section.locked||state.sections[i+1].locked;handle.setAttribute('aria-valuenow',section.target);handle.setAttribute('aria-valuemax',section.target+state.sections[i+1].target);}
     });
@@ -245,7 +257,7 @@
   $('connection-dialog').addEventListener('close',()=>{cancelConnectionTest();$('api-key').value='';renderActions();});
   $('rewrite').onclick=rewrite;$('cancel-rewrite').onclick=()=>{invalidate();status('Request cancelled. Your draft is unchanged.');renderActions();};
   $('auto-rewrite').onchange=()=>{try{localStorage.setItem(PREFS,JSON.stringify({autoRewrite:$('auto-rewrite').checked}));}catch{}clearTimeout(timer);timer=null;status($('auto-rewrite').checked?'Automatic rewriting is on. A settled allocation change sends one request.':'Automatic rewriting is off. Use Rewrite to budget when ready.');};
-  $('total-range').oninput=()=>{startGesture();change(doc=>D.setBudget(doc,Number($('total-range').value)),{record:false});};$('total-range').onchange=endGesture;for(const event of ['pointerup','pointercancel','blur'])$('total-range').addEventListener(event,endGesture);numberInput('total-number',(doc,n)=>D.setBudget(doc,n));
+  $('total-range').oninput=()=>{startGesture();if(change(doc=>D.setBudget(doc,Number($('total-range').value)),{record:false}))allocationFeedback();};$('total-range').onchange=endGesture;for(const event of ['pointerup','pointercancel','blur'])$('total-range').addEventListener(event,endGesture);numberInput('total-number',(doc,n)=>D.setBudget(doc,n));
   document.querySelectorAll('[data-mode]').forEach(button=>button.onclick=()=>change(doc=>D.setMode(doc,button.dataset.mode)));
   $('show-changes').onchange=render;
   $('review-section').onchange=()=>{scope=$('review-section').value;select(null);render();};

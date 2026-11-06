@@ -55,7 +55,7 @@ class Element {
     while (document.parentElement) document = document.parentElement;
     document.activeElement = this;
   }
-  scrollIntoView() {}
+  scrollIntoView() { this.scrollCalls = (this.scrollCalls || 0) + 1; }
   showModal() { this.open = true; }
   close() { this.open = false; this.fire('close'); }
   click() { if (!this.disabled) return this.fire('click'); }
@@ -94,7 +94,8 @@ async function launch(storage = new Map()) {
   document.innerHTML = fs.readFileSync(path.join(__dirname, '../web/index.html'), 'utf8');
   document.getElementById = id => document.querySelector(`[id="${id}"]`);
   document.createElement = tag => new Element(tag);
-  const requests = [], exports = [];
+  const requests = [], exports = [], timers = new Map();
+  let clock = 0, timerId = 0;
   let rewriteResponse = async options => response({ sections: JSON.parse(options.body).sections.filter(s => !s.locked).map(s => ({ id: s.id, text: s.text + ' Carefully revised.' })) });
   let connection = { configured: false, hasKey: false };
   class BrowserURL extends URL {
@@ -103,7 +104,8 @@ async function launch(storage = new Map()) {
   }
   const context = vm.createContext({
     document, console, URL: BrowserURL, AbortController,
-    setTimeout: () => 1, clearTimeout() {},
+    setTimeout: (callback, delay) => { const id = ++timerId; timers.set(id, { callback, due: clock + delay }); return id; },
+    clearTimeout: id => timers.delete(id),
     localStorage: { getItem: key => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, String(value)) },
     Blob: class { constructor(parts) { this.parts = parts; } },
     fetch: async (url, options) => {
@@ -140,7 +142,12 @@ async function launch(storage = new Map()) {
     get('api-key').value = 'secret-test-key';
     await get('connection-form').fire('submit');
   };
-  return { get, document, storage, requests, exports, context, project, importText, edit, configure, respond: fn => { rewriteResponse = fn; } };
+  const advance = async milliseconds => {
+    clock += milliseconds;
+    for (const [id, timer] of timers) if (timer.due <= clock) { timers.delete(id); timer.callback(); }
+    await flush();
+  };
+  return { get, document, storage, requests, exports, context, project, importText, edit, configure, advance, respond: fn => { rewriteResponse = fn; } };
 }
 
 async function populated() {
@@ -419,4 +426,79 @@ test('import cannot submit the previous text while a selected file is loading', 
   complete('Selected file text'); await reading;
   app.get('import-form').fire('submit');
   assert.equal(app.project().sections[0].text, 'Selected file text');
+});
+
+async function keptReview() {
+  const D = require('../web/document.js');
+  const state = D.importText('# Background\nOriginal background.\n\n# Methods\nOriginal methods.');
+  state.sections[0].kept = true;
+  state.draft = { sections: [{ id: 'section-1', text: 'Original background. Previously restored wording.' }] };
+  const app = await launch(new Map([[STORAGE, JSON.stringify(state)]]));
+  await app.configure();
+  app.get('review-section').value = 'section-1'; app.get('review-section').fire('change');
+  app.get('auto-rewrite').checked = true; app.get('auto-rewrite').fire('change');
+  return app;
+}
+
+test('automatic drag rewrites expose fresh sections instead of leaving a kept section filter selected', async () => {
+  for (const order of [['pointerup', 'change'], ['change', 'pointerup']]) {
+    const app = await keptReview(), before = app.project();
+    app.respond(async () => response({ sections: [{ id: 'section-2', text: 'Updated methods for the new allocation.' }] }));
+    const range = app.get('total-range');
+    range.value = '700'; range.fire('input');
+    await app.advance(700);
+    assert.equal(app.requests.filter(r => r.url === '/api/rewrite').length, 0, 'moving the control does not spend on every input');
+    for (const event of order) range.fire(event);
+    await app.advance(649);
+    assert.equal(app.requests.filter(r => r.url === '/api/rewrite').length, 0);
+    await app.advance(1);
+    const requests = app.requests.filter(r => r.url === '/api/rewrite');
+    assert.equal(requests.length, 1, 'both browser event orders send exactly one settled rewrite');
+    assert.equal(JSON.parse(requests[0].body).sections[0].locked, true);
+    assert.equal(app.project().draft.sections.find(s => s.id === 'section-1').text, before.draft.sections[0].text);
+    assert.equal(app.get('review-section').value, 'all', 'fresh edits cannot stay hidden by the previous protected-section filter');
+    assert.match(app.get('change-review').textContent, /Updated methods/);
+    assert.equal(app.document.querySelector('.selected').dataset.reviewId, 'section-2', 'the first refreshed change is selected');
+    assert.equal(app.document.querySelector('.selected').scrollCalls, 1, 'the refreshed card becomes visible even if the previous scroll position hid it');
+    assert.match(app.get('rewrite-protection').textContent, /Background/);
+  }
+});
+
+test('rapid allocation changes debounce and unchanged model output does not announce stale suggestions as new', async () => {
+  const app = await keptReview(), range = app.get('total-range');
+  app.respond(async options => response({ sections: JSON.parse(options.body).sections.filter(s => !s.locked).map(s => ({ id: s.id, text: s.text })) }));
+  range.value = '600'; range.fire('input'); range.fire('change');
+  await app.advance(400);
+  range.value = '750'; range.fire('input'); range.fire('change');
+  await app.advance(649);
+  assert.equal(app.requests.filter(r => r.url === '/api/rewrite').length, 0);
+  await app.advance(1);
+  assert.equal(app.requests.filter(r => r.url === '/api/rewrite').length, 1);
+  assert.match(app.get('rewrite-status').textContent, /no new wording/i);
+  assert.equal(app.project().draft.sections[0].text, 'Original background. Previously restored wording.');
+});
+
+test('all-protected allocations explain the block instead of leaving an automatic request queued', async () => {
+  const app = await keptReview();
+  app.document.querySelector('[data-keep="section-2"]').click();
+  const range = app.get('total-range'); range.value = '800'; range.fire('input'); range.fire('change');
+  await app.advance(650);
+  assert.equal(app.requests.filter(r => r.url === '/api/rewrite').length, 0);
+  assert.match(app.get('rewrite-status').textContent, /all sections.*kept or locked/i);
+  assert.doesNotMatch(app.get('rewrite-status').textContent, /will start|requesting/i);
+  await app.get('rewrite').click();
+  assert.match(app.get('rewrite-status').textContent, /all sections.*kept or locked/i);
+});
+
+test('releasing kept wording beside a slider enables the next automatic rewrite without accepting its pending text', async () => {
+  const app = await keptReview();
+  const before = app.project();
+  app.document.querySelector('[data-release-wording="section-1"]').click();
+  const released = app.project();
+  assert.equal(released.sections[0].kept, false);
+  assert.equal(released.sections[0].text, before.sections[0].text);
+  assert.deepEqual(released.draft, before.draft);
+  await app.advance(650);
+  const request = app.requests.find(r => r.url === '/api/rewrite');
+  assert.equal(JSON.parse(request.body).sections[0].locked, false);
 });

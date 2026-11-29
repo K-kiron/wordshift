@@ -108,8 +108,8 @@ function createServer({ rootDir = __dirname, providerTimeoutMs = 300000 } = {}) 
           if (!connection) throw new ProviderError('connection_required', 'Connect a model before requesting suggestions.', 409);
           const activeConnection = connection;
           const generate = pathname === '/api/rewrite' ? rewrite : contentVariants;
-          // Both the source and its constraints can contain 300,000 JSON-escaped characters.
-          const maxBytes = (generate === rewrite ? 4 : 2) * 1024 * 1024;
+          // A rewrite can include the document, authored card information and current excerpts.
+          const maxBytes = (generate === rewrite ? 8 : 2) * 1024 * 1024;
           const result = await generate(activeConnection, await readJson(req, maxBytes), options);
           json(res, 200, result);
           return;

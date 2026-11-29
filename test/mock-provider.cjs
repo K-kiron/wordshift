@@ -13,6 +13,26 @@ function createMockProvider() {
       for await (const chunk of req) { body += chunk; if (body.length > 768 * 1024) throw new Error('Too large'); }
       const request = JSON.parse(body);
       const document = JSON.parse(request.messages.find(message => message.role === 'user').content);
+      if (Array.isArray(document.fixedPassages)) {
+        const gaps = Array(document.fixedPassages.length + 1).fill('');
+        res.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify({ separator: ' ', gaps }) } }] }));
+        return;
+      }
+      if (Array.isArray(document.groupSizes)) {
+        const words = document.previousDraft.trim().split(/\s+/u);
+        let index = 0;
+        const groups = document.groupSizes.map(size => Array.from({ length: size }, () => words[index++ % words.length]));
+        res.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify({ separator: ' ', groups }) } }] }));
+        return;
+      }
+      if (typeof document.candidate === 'string' && Array.isArray(document.cards)) {
+        const cards = document.cards.map(({ id, source, lockedWording }) => {
+          const preserved = document.candidate.includes(source);
+          return { id, preserved, quote: preserved ? (lockedWording || source) : '' };
+        });
+        res.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify({ cards }) } }] }));
+        return;
+      }
       if (typeof document.text === 'string' && !document.sections) {
         const sentences = [...new Intl.Segmenter(undefined, { granularity: 'sentence' }).segment(document.text)];
         const variants = [1, 2, 3].map(length =>

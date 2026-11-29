@@ -10,7 +10,6 @@
     '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
   })[char]);
   const signed = value => value > 0 ? '+' + value : value < 0 ? '−' + Math.abs(value) : '0';
-  const wording = unit => unit.variants[unit.level];
   const excerpt = value => value.length > 75 ? value.slice(0, 72) + '…' : value;
   const option = (value, label, selected, disabled = false) =>
     `<option value="${escape(value)}"${selected ? ' selected' : ''}${disabled ? ' disabled' : ''}>${escape(label)}</option>`;
@@ -21,6 +20,15 @@
     const findAll = selector => root.querySelectorAll(selector);
     let selectedId = null, lastState = null, coverage = {}, counts;
     let operation = null, exchange = null, variantRequest = null, dragId = null;
+    function wording(unit) {
+      const found = coverage[unit.id];
+      if (found?.status === 'omitted') return '';
+      return found && ['present', 'inventory'].includes(found.status) ? found.text : unit.variants[unit.level];
+    }
+    function proposedWording(unit, level) {
+      if (level === unit.level && coverage[unit.id]?.status !== 'omitted') return wording(unit);
+      return unit.variants[level];
+    }
     const selectedUnit = () => getState().units.find(unit => unit.id === selectedId);
     const sectionName = id => getState().sections.find(section => section.id === id)?.title || 'Inventory shelf';
     const locked = id => Boolean(getState().sections.find(section => section.id === id)?.locked);
@@ -35,7 +43,8 @@
     root.innerHTML = `
       <div class="content-heading"><div><h2 id="content-heading">Content workspace</h2>
         <p>Select a passage in the article or add a note to choose what earns space in your draft.</p></div>
-        <button type="button" id="content-note" class="content-outline">+ Add a note</button></div>
+        <div class="content-heading-actions"><button type="button" id="content-exchange" class="primary" aria-haspopup="dialog">Content Exchange</button>
+        <button type="button" id="content-note" class="content-outline">+ Add a note</button></div></div>
       <div class="content-layout"><div class="content-board">
         <div class="content-capacity"><strong>Article capacity</strong><span id="content-count"></span></div>
         <div id="content-meter" class="content-meter" aria-hidden="true"></div>
@@ -51,13 +60,15 @@
       if (dialog.open) dialog.close();
     }
     function openDialog(title, body, focus) {
-      if (dialog.open) closeDialog();
-      returnFocus = document.activeElement;
+      if (dialog.open) {
+        variantRequest?.abort();
+        variantRequest = null;
+      } else returnFocus = document.activeElement;
       focusAfterClose = true;
       dialogState = getState();
       dialog.innerHTML = `<div class="dialog-head"><h2 id="content-dialog-title">${title}</h2><button type="button" id="content-close" aria-label="Close dialog">×</button></div>${body}`;
       find('content-close').onclick = closeDialog;
-      dialog.showModal();
+      if (!dialog.open) dialog.showModal();
       find(focus)?.focus();
     }
     dialog.addEventListener('close', () => {
@@ -82,8 +93,8 @@
       const warning = coverageLabels[status];
       return `<button type="button" class="content-card" data-content-card="${unit.id}"
         draggable="${!unit.locked && !locked(unit.sectionId) && !warning}" aria-pressed="${selectedId === unit.id}">
-        <span class="content-card-text">${escape(wording(unit))}</span>
-        <span class="content-card-meta"><span>${unit.locked ? 'Locked · ' : ''}${escape(warning || priorities[unit.priority])}</span>
+        <span class="content-card-text">${escape(wording(unit) || unit.variants[unit.level])}</span>
+        <span class="content-card-meta"><span>${unit.locked ? 'Locked · ' : ''}${escape(warning || (status === 'omitted' ? 'Omitted in rewrite' : priorities[unit.priority]))}</span>
         <span>${levels[unit.level]} · ${D.count(wording(unit))}w</span></span></button>`;
     }
     function lane(section, index) {
@@ -148,16 +159,17 @@
       }).join('');
     }
     function resizeFeedback() {
-      const unit = selectedUnit(), level = operation.level, variant = unit.variants[level];
+      const unit = selectedUnit(), level = operation.level, variant = proposedWording(unit, level);
       const losesPhrase = !!unit.keepPhrase && !variant.includes(unit.keepPhrase);
       find('content-level-name').textContent = levels[level] + (variant ? ' · ' + D.count(variant) + ' words' : ' · no wording yet');
       find('content-level').setAttribute('aria-valuetext', levels[level]);
       find('content-wording').textContent = variant || 'Add wording for this detail level in Edit detail levels.';
-      const full = unit.variants[3];
+      const full = unit.variants[3], source = unit.variants[level];
       find('content-coverage').innerHTML = (unit.keepPhrase ? `<p class="${losesPhrase ? 'content-warning' : 'content-fact-note'}">${losesPhrase ? 'This level is missing the protected phrase' : 'Protected phrase'} “${escape(unit.keepPhrase)}”</p>` : '') +
+        (variant !== source ? `<details><summary>Compare with saved ${levels[level]} wording</summary><div class="content-compare">${wordingDiff(source, variant)}</div></details>` : '') +
         (unit.coverageNotes?.[level] ?
         `<p class="content-fact-note">${escape(unit.coverageNotes[level])}</p>` : '') +
-        (variant && full && full !== variant ? `<details><summary>Compare coverage with Full</summary><div class="content-compare">${wordingDiff(full, variant)}</div></details>` : '');
+        (level !== 3 && variant && full && full !== source && full !== variant ? `<details><summary>Compare coverage with Full</summary><div class="content-compare">${wordingDiff(full, variant)}</div></details>` : '');
       const feedback = find('content-cost');
       feedback.textContent = '';
       if (changed(operation) && variant && !losesPhrase) {
@@ -175,10 +187,12 @@
         return;
       }
       const warning = coverageLabels[coverage[unit.id]?.status];
+      const omitted = coverage[unit.id]?.status === 'omitted';
       const fixed = locked(unit.sectionId), blocked = unit.locked || fixed || !!warning;
       const cardDisabled = unit.locked ? 'disabled' : '';
       pane.innerHTML = `<div class="content-inspector-head"><h3>Content unit</h3><span>${escape(currentLocation(unit))}</span></div>
         ${warning ? `<div class="content-warning"><strong>${escape(warning)}</strong><p>Reconnect this card to its current wording, or remove the card to release its content constraints.</p><button type="button" id="content-reconcile" class="content-outline" ${cardDisabled}>Reconnect to article</button></div>` : ''}
+        ${omitted ? `<div class="content-warning"><strong>Omitted in this rewrite</strong><p>The saved wording is available to pack again.</p><button type="button" id="content-repack" class="content-outline" ${fixed ? 'disabled' : ''}>Preview restoring this card</button></div>` : ''}
         ${fixed ? '<p class="content-warning">Unlock the section in Your word targets to move or resize this unit.</p>' : ''}
         <div class="content-detail-top"><label for="content-level">Detail level</label><output id="content-level-name" for="content-level"></output></div>
         <input type="range" id="content-level" min="0" max="3" step="1" value="${operation.level}" ${blocked ? 'disabled' : ''}>
@@ -188,8 +202,8 @@
         ${coverage[unit.id]?.status === 'present' ? '<button id="content-locate" type="button" class="content-link">Show in article</button>' : ''}
         <button id="content-remove" type="button" class="content-link" ${cardDisabled}>Remove card</button></div>
         <div class="content-unit-lock"><button id="content-lock" type="button" class="content-outline"
-          aria-describedby="content-lock-help">${unit.locked ? 'Unlock card' : 'Lock card'}</button>
-          <small id="content-lock-help">${unit.locked ? 'Wording and placement are locked.' : 'Keep this wording and placement fixed.'}</small></div>
+          ${(omitted || warning) && !unit.locked ? 'disabled' : ''} aria-describedby="content-lock-help">${unit.locked ? 'Unlock card' : 'Lock card'}</button>
+          <small id="content-lock-help">${unit.locked ? 'Rewrites keep these exact words in this section.' : unit.priority === 'required' ? 'Rewrites must retain the information. Lock to keep every word.' : unit.keepPhrase ? 'Rewrites can change the wording around the protected phrase. Lock to keep every word.' : 'Rewrites can rephrase or omit this card. Lock to keep every word.'}</small></div>
         <div class="content-placement"><label>Priority<select id="content-priority" ${cardDisabled}>${Object.entries(priorities).map(([key,label]) => option(key,label,key === unit.priority)).join('')}</select></label>
         <label>Destination<select id="content-destination" ${blocked ? 'disabled' : ''}>${destinationOptions(unit)}</select></label></div>
         <label id="content-position-wrap">Place at<select id="content-position" ${blocked ? 'disabled' : ''}></select></label>
@@ -231,6 +245,7 @@
         }
       };
       find('content-preview').onclick = () => openExchange(operation);
+      if (omitted) find('content-repack').onclick = () => openExchange({...operation, beforeId:null});
       if (warning) find('content-reconcile').onclick = () => {
         if (change(state => D.reconcileUnit(state, unit.id))) notify('Card reconnected to the current project.');
       };
@@ -249,12 +264,12 @@
       }
       return ok;
     }
-    function addNote(text = '') {
+    function addNote(text = '', continueExchange = false) {
       openDialog('Add an inventory note', `<form id="content-note-form">
         <label for="content-note-text">Passage or note</label>
         <textarea id="content-note-text" rows="5" maxlength="12000" required></textarea>
         <p>Keep it on the shelf until you choose a place in the article.</p><p id="content-note-error" role="status"></p>
-        <div class="dialog-actions"><button type="submit" class="primary" id="content-note-save">Add to inventory</button></div></form>`, 'content-note-text');
+        <div class="dialog-actions"><button type="submit" class="primary" id="content-note-save">${continueExchange ? 'Add and continue to exchange' : 'Add to inventory'}</button></div></form>`, 'content-note-text');
       find('content-note-text').value = text;
       find('content-note-form').onsubmit = event => {
         event.preventDefault();
@@ -262,9 +277,11 @@
         const value = find('content-note-text').value.trim();
         if (!value) { find('content-note-error').textContent = 'Enter a passage or note first.'; return; }
         if (!addUnit(null, value)) find('content-note-error').textContent = 'The note could not be added. Check that the shelf has room for this text.';
+        else if (continueExchange) startExchange(selectedId);
       };
     }
     find('content-note').onclick = () => addNote();
+    find('content-exchange').onclick = () => startExchange();
     function capture(sectionId, text) {
       if (!text?.trim()) return notify('Select a passage within one section of the article first.', true);
       if (addUnit(sectionId, text.trim())) notify('Passage added to the content workspace.');
@@ -272,7 +289,7 @@
     function editVariants(unit) {
       const rows = levels.map((name, index) => {
         const active = !!unit.sectionId && unit.level === index;
-        return `<div class="content-variant"><label for="content-variant-${index}">${name}<small>${active ? 'Current packed wording' : ''}</small></label>
+        return `<div class="content-variant"><label for="content-variant-${index}">${name}<small>${active ? 'Selected source wording' : ''}</small></label>
           <textarea rows="2" maxlength="12000" id="content-variant-${index}" ${active ? 'readonly' : ''}></textarea>
           <label class="content-annotation" for="content-note-${index}">Information covered</label><input id="content-note-${index}" maxlength="1000" value="${escape(unit.coverageNotes?.[index] || '')}" placeholder="Facts or qualifications this version keeps"></div>`;
       }).join('');
@@ -397,23 +414,54 @@
       if (gap <= 0 && distributed.length > 1) include('Spread across ' + distributed.length + ' units', distributed);
       return options;
     }
-    function openExchange(primary) {
+    function startExchange(cardId = selectedId, sectionId, focus = 'content-exchange-card') {
+      const state = getState();
+      const inventory = state.units.filter(unit => unit.sectionId === null);
+      const available = inventory.filter(unit => !unit.locked && coverage[unit.id]?.status === 'inventory');
+      const sections = state.sections.filter(section => !section.locked);
+      if (!available.length || !sections.length) {
+        const message = !sections.length ? 'Unlock a section in Your word targets to receive a passage.' :
+          inventory.length ? 'Add a note or unlock a card with available wording on the inventory shelf.' : 'Add a note to the inventory shelf to start an exchange.';
+        openDialog('Content Exchange', `<p>${message}</p>${sections.length ? '<button type="button" id="content-exchange-add-note" class="primary">Add an inventory note</button>' : ''}`,
+          sections.length ? 'content-exchange-add-note' : 'content-close');
+        if (sections.length) find('content-exchange-add-note').onclick = () => addNote('', true);
+      } else {
+        const unit = available.find(item => item.id === cardId) || available[0];
+        const destination = sections.find(item => item.id === sectionId) || sections[0];
+        select(unit.id, false);
+        openExchange({ id: unit.id, sectionId: destination.id, level: unit.level }, { available, sections, focus });
+      }
+      returnFocus = find('content-exchange');
+    }
+    function openExchange(primary, picker) {
       const unit = selectedUnit();
       if (!unit || unit.locked || !changed(primary)) return;
       const controls = eligibleDonors(primary);
       const presets = fundingOptions(primary, controls);
       const target = primary.sectionId === null ? 'Move to inventory' : sectionName(primary.sectionId);
-      openDialog('Preview content exchange', `<div class="content-exchange-source">
-        <strong>${escape(target)}</strong><span>${levels[primary.level]} · ${D.count(unit.variants[primary.level])} words</span>
-        <p>${escape(unit.variants[primary.level])}</p></div>
+      const proposed = proposedWording(unit, primary.level);
+      const selectors = picker ? `<div class="content-exchange-picker">
+        <label for="content-exchange-card">Add from inventory<select id="content-exchange-card">${picker.available.map(item =>
+          option(item.id, excerpt(wording(item)), item.id === unit.id)).join('')}</select></label>
+        <label for="content-exchange-destination">Add to section<select id="content-exchange-destination">${picker.sections.map(section =>
+          option(section.id, section.title || 'Untitled section', section.id === primary.sectionId)).join('')}</select></label></div>` : '';
+      openDialog(picker ? 'Content Exchange' : 'Preview content exchange', `${selectors}<div class="content-exchange-source">
+        <strong>${escape(target)}</strong><span>${levels[primary.level]} · ${D.count(proposed)} words</span>
+        <p>${escape(proposed)}</p></div>
         <div class="content-exchange-cap" id="content-projection" role="status"></div>
         <div class="content-donors"><h3>Make room</h3>
         ${presets.length ? `<div class="content-funding-options">${presets.map((plan, index) =>
           `<button type="button" class="content-outline" data-content-funding="${index}">${escape(plan.name)} · −${plan.saved}w</button>`).join('')}</div>` : ''}
         ${controls.length ? '<p>Choose any combination of shorter versions or shelf moves.</p>' + controls.map(donorRow).join('') :
           '<p>Capture another passage to make room here. A must-keep passage needs a shorter saved version.</p>'}</div>
-        <div id="content-prose"></div><div class="dialog-actions"><button id="content-stage" type="button" class="primary">Send to Review Desk</button></div>`, 'content-close');
+        <div id="content-prose"></div><div class="dialog-actions"><button id="content-stage" type="button" class="primary">Send to Review Desk</button></div>`, picker?.focus || 'content-close');
       exchange = { primary: { ...primary }, controls, operations: [] };
+      if (picker) {
+        const card = find('content-exchange-card'), destination = find('content-exchange-destination');
+        for (const input of [card, destination]) input.onchange = () => {
+          if (freshDialog()) startExchange(card.value, destination.value, input.id);
+        };
+      }
       for (const input of findAll('[data-content-donor]')) input.onchange = renderProjection;
       for (const button of findAll('[data-content-funding]')) button.onclick = () => {
         const preset = presets[Number(button.dataset.contentFunding)];

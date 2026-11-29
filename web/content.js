@@ -17,7 +17,7 @@
     if (raw === undefined) return [];
     if (!Array.isArray(raw) || raw.length > maxCards) throw new RangeError('The canvas can hold up to 200 content units.');
     const ids = new Set();
-    let total = 0;
+    let total = 0, anchorTotal = 0, beforeTotal = 0;
     return Array.from(raw, unit => {
       if (!unit || typeof unit.id !== 'string' || !/^unit-[1-9]\d{0,8}$/.test(unit.id) || ids.has(unit.id)) {
         throw new TypeError('Invalid or duplicate content unit ID.');
@@ -49,7 +49,22 @@
       });
       for (const text of [keepPhrase, ...variants, ...coverageNotes, ...omissions.map(entry => entry.text)]) total += text.length;
       if (total > maxTotal) throw new RangeError('All content units together can hold up to 300000 characters.');
-      return { id: unit.id, sectionId: unit.sectionId, priority: unit.priority, locked, keepPhrase, level: unit.level, variants, coverageNotes, omissions };
+      const result = { id: unit.id, sectionId: unit.sectionId, priority: unit.priority, locked, keepPhrase, level: unit.level, variants, coverageNotes, omissions };
+      for (const key of ['anchor', 'beforeAnchor']) {
+        if (!Object.hasOwn(unit, key)) continue;
+        const quote = unit[key];
+        if (typeof quote !== 'string' || quote.length > maxWording || (quote && !quote.trim())) throw new TypeError('Invalid content card evidence.');
+        result[key] = quote;
+      }
+      if (Object.hasOwn(unit, 'beforeLevel')) {
+        if (!Object.hasOwn(result, 'beforeAnchor') || !Number.isInteger(unit.beforeLevel) ||
+            !variants[unit.beforeLevel]?.trim()) throw new TypeError('Invalid previous card detail level.');
+        result.beforeLevel = unit.beforeLevel;
+      }
+      anchorTotal += result.anchor?.length || 0;
+      beforeTotal += result.beforeAnchor?.length || 0;
+      if (anchorTotal > maxTotal || beforeTotal > maxTotal) throw new RangeError('Content card evidence exceeds the document size limit.');
+      return result;
     });
   }
 
@@ -82,20 +97,25 @@
   }
 
   function coverage(unit, texts) {
-    const text = unit.variants[unit.level];
+    const text = unit.anchor ?? unit.variants[unit.level];
     const fallback = { sectionId: unit.sectionId, start: -1, end: -1, text, level: unit.level };
-    const expected = unit.sectionId && match(texts.get(unit.sectionId), text, unit.sectionId, unit.level);
     const restored = unit.omissions.filter(entry => texts.get(entry.sectionId).includes(entry.text));
+    if (unit.sectionId && text === '' && !restored.length) return { ...fallback, status: 'omitted' };
+    const expected = unit.sectionId && text && match(texts.get(unit.sectionId), text, unit.sectionId, unit.level);
     if (expected) {
       if (restored.length || expected.status === 'ambiguous') return { ...expected, status: 'ambiguous' };
+      if (Object.hasOwn(unit, 'anchor')) return expected;
       // A rejected contraction may leave the compact wording as a prefix of the restored passage.
       // Bind to the most detailed known form occupying this exact occurrence.
       let actual = expected;
       for (let level = unit.level + 1; level < unit.variants.length; level++) {
-        const richer = unit.variants[level];
-        if (richer.length <= actual.text.length || !richer.includes(text)) continue;
-        const candidate = match(texts.get(unit.sectionId), richer, unit.sectionId, level);
-        if (candidate && candidate.start <= expected.start && expected.end <= candidate.end) actual = candidate;
+        const known = [unit.variants[level]];
+        if (unit.beforeLevel === level) known.push(unit.beforeAnchor);
+        for (const richer of known) {
+          if (richer.length <= actual.text.length || !richer.includes(text)) continue;
+          const candidate = match(texts.get(unit.sectionId), richer, unit.sectionId, level);
+          if (candidate && candidate.start <= expected.start && expected.end <= candidate.end) actual = candidate;
+        }
       }
       return actual === expected ? expected : { ...actual, status: 'displaced' };
     }
@@ -105,6 +125,8 @@
     // A shorter variant can be an excerpt of a longer one. At one location prefer the longest match.
     const matches = [];
     const wordings = unit.variants.map((wording, level) => ({ wording, level })).filter(v => v.wording.trim());
+    if (unit.anchor && !wordings.some(v => v.wording === unit.anchor)) wordings.push({ wording: unit.anchor, level: unit.level });
+    if (unit.beforeAnchor && !wordings.some(v => v.wording === unit.beforeAnchor)) wordings.push({ wording: unit.beforeAnchor, level: unit.beforeLevel ?? unit.level });
     wordings.sort((a, b) => b.wording.length - a.wording.length);
     for (const [sectionId, sectionText] of texts) {
       for (const { wording, level } of wordings) {
@@ -196,6 +218,22 @@
     function updateUnit(raw, id, patch) {
       const state = validate(raw), unit = unitFor(state, id);
       if (Object.hasOwn(patch, 'variants') || Object.hasOwn(patch, 'keepPhrase')) requireUnlocked(unit);
+      const protecting = patch.locked === true && !unit.locked || patch.keepPhrase && patch.keepPhrase !== unit.keepPhrase ||
+        patch.priority === 'required' && unit.priority !== 'required';
+      if (unit.sectionId && protecting) {
+        const found = coverageMap(state.units, working(state))[id];
+        if (found.status !== 'present') throw new RangeError('Restore or reconnect the current passage before protecting it.');
+        if (patch.keepPhrase && !found.text.includes(patch.keepPhrase)) throw new RangeError('The protected phrase must occur in the current passage, selected wording and the Full version.');
+        if (patch.locked === true) {
+          const accepted = sectionFor(state, unit.sectionId).text;
+          const previous = unit.beforeAnchor ?? found.text;
+          const phrase = patch.keepPhrase ?? unit.keepPhrase;
+          if (!previous || !previous.includes(phrase) || unit.beforeLevel !== undefined ||
+              match(accepted, previous, unit.sectionId, unit.level)?.status !== 'present') {
+            throw new RangeError('Accept the pending placement or detail change before locking this passage.');
+          }
+        }
+      }
       if (patch.variants && unit.sectionId && patch.variants[unit.level] !== unit.variants[unit.level]) {
         throw new RangeError('Keep the packed wording at this level. Save another level and preview the resize.');
       }
@@ -210,15 +248,19 @@
       if (found.status === 'ambiguous') throw new RangeError('Make the passage unique in the section editor before reconnecting it.');
       if (found.status === 'missing' && unit.priority === 'required') throw new RangeError('Restore this required wording or change its priority before returning it to the Shelf.');
       if (found.status === 'missing') {
-        unit.omissions.push({ sectionId: unit.sectionId, text: unit.variants[unit.level] });
+        unit.omissions.push({ sectionId: unit.sectionId, text: unit.anchor || unit.variants[unit.level] });
         unit.sectionId = null;
       }
       if (found.status === 'displaced') {
-        if (unit.sectionId && unit.sectionId !== found.sectionId) unit.omissions.push({ sectionId: unit.sectionId, text: unit.variants[unit.level] });
+        if (unit.sectionId && unit.sectionId !== found.sectionId) unit.omissions.push({ sectionId: unit.sectionId, text: unit.anchor || unit.variants[unit.level] });
         unit.sectionId = found.sectionId;
         unit.level = found.level;
+        if (found.text !== unit.variants[unit.level]) unit.anchor = found.text;
+        else delete unit.anchor;
         unit.omissions = unit.omissions.filter(entry => entry.sectionId !== found.sectionId);
       }
+      delete unit.beforeAnchor;
+      delete unit.beforeLevel;
       return validate(state);
     }
 
@@ -236,22 +278,24 @@
         if (!Number.isInteger(level) || !unit.variants[level]?.trim()) throw new RangeError('Choose an available detail level.');
         if (unit.keepPhrase && !unit.variants[level].includes(unit.keepPhrase)) throw new RangeError('Choose or edit a wording that includes the protected phrase.');
         const dest = Object.hasOwn(op, 'sectionId') ? op.sectionId : unit.sectionId;
-        const moving = dest !== unit.sectionId || Object.hasOwn(op, 'beforeId');
+        const omitted = initial[unit.id].status === 'omitted';
+        const moving = dest !== unit.sectionId || Object.hasOwn(op, 'beforeId') || omitted;
         const source = unit.sectionId;
         for (const sectionId of new Set([source, dest])) {
           if (sectionId !== null && sectionFor(state, sectionId).locked) throw new RangeError('Unlock the section before changing its content.');
         }
         if (source && !dest && unit.priority === 'required') throw new RangeError('A required content unit must stay in the article.');
-        if (!['inventory', 'present'].includes(initial[unit.id].status)) throw new RangeError('Reconnect this content unit to its current wording before changing it.');
-        const old = unit.variants[unit.level], wording = unit.variants[level];
-        if (source) {
+        if (!['inventory', 'present', 'omitted'].includes(initial[unit.id].status)) throw new RangeError('Reconnect this content unit to its current wording before changing it.');
+        const old = initial[unit.id].text;
+        const wording = level === unit.level && old ? old : unit.variants[level];
+        if (source && !omitted) {
           const text = texts.get(source), found = match(text, old, source, unit.level);
           if (!found || found.status !== 'present') throw new RangeError('The content units overlap or their wording changed. Rebuild this exchange.');
           texts.set(source, moving ? cut(text, found.start, found.end) : text.slice(0, found.start) + wording + text.slice(found.end));
         }
         if (source && source !== dest) {
           unit.omissions = unit.omissions.filter(entry => entry.sectionId !== source);
-          unit.omissions.push({ sectionId: source, text: old });
+          unit.omissions.push({ sectionId: source, text: old || unit.variants[unit.level] });
         }
         if (moving) {
           const before = op.beforeId == null ? null : unitFor(state, op.beforeId);
@@ -260,7 +304,8 @@
             const text = texts.get(dest);
             let at = text.length;
             if (before) {
-              const target = match(text, before.variants[before.level], dest, before.level);
+              const targetWording = before.anchor ?? before.variants[before.level];
+              const target = targetWording && match(text, targetWording, dest, before.level);
               if (!target || target.status !== 'present') throw new RangeError('Reconnect the destination card before placing content here.');
               at = target.start;
             }
@@ -270,6 +315,11 @@
           state.units.splice(before ? state.units.indexOf(before) : state.units.length, 0, unit);
         }
         unit.sectionId = dest;
+        if ((omitted || level !== unit.level || dest !== source) && Object.hasOwn(unit, 'anchor') && !Object.hasOwn(unit, 'beforeAnchor')) {
+          unit.beforeAnchor = unit.anchor;
+        }
+        if (level !== unit.level && Object.hasOwn(unit, 'beforeAnchor') && unit.beforeLevel === undefined) unit.beforeLevel = unit.level;
+        if (level !== unit.level || omitted) delete unit.anchor;
         unit.level = level;
         unit.omissions = unit.omissions.filter(entry => entry.sectionId !== dest);
       }
@@ -301,13 +351,23 @@
     }
     function contentConstraints(raw) {
       const state = validate(raw), texts = working(state), locations = coverageMap(state.units, texts);
-      const constraints = Object.fromEntries(state.sections.map(section => [section.id, { keep: [], omit: [] }]));
+      const constraints = Object.fromEntries(state.sections.map(section => [section.id, { keep: [], omit: [], cards: [] }]));
       for (const unit of [...state.units].sort((a, b) => locations[a.id].start - locations[b.id].start)) {
         const found = locations[unit.id];
-        if (found.status !== 'inventory' && found.status !== 'present') throw new RangeError('Reconnect changed content cards on the canvas before generating a draft.');
+        const canRealign = unit.sectionId && !unit.locked && Object.hasOwn(unit, 'anchor') &&
+          (found.status === 'omitted' || found.status === 'missing');
+        if (found.status !== 'inventory' && found.status !== 'present' && !canRealign) throw new RangeError('Reconnect changed content cards on the canvas before generating a draft.');
         if (unit.sectionId) {
           const section = constraints[unit.sectionId];
-          section.keep.push(found.text);
+          if (unit.locked) {
+            if (!found.text.includes(unit.keepPhrase)) throw new RangeError('Restore the protected phrase or unlock the card before generating a draft.');
+            section.keep.push(found.text);
+            if (unit.priority === 'required') {
+              (section.lockedCards ??= []).push({ id: unit.id, source: unit.variants[unit.level], wording: found.text });
+            }
+          }
+          else section.cards.push({ id: unit.id, wording: found.status === 'present' ? found.text : '',
+            source: unit.variants[unit.level], priority: unit.priority, keepPhrase: unit.keepPhrase });
           // Reject a previously considered richer wording when it is absent from the reviewed
           // section. Existing unrelated prose must never become forbidden by shrinking a card.
           for (const richer of unit.variants.slice(unit.level + 1)) {

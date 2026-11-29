@@ -104,15 +104,16 @@ test('real API returns all-or-nothing unlocked proposals and never changes docum
   assert.equal(response.headers.get('cache-control'), 'no-store');
 });
 
-test('a valid rewrite can carry both a large escaped document and its packed passages', async t => {
+test('a valid rewrite can carry a large escaped document, locked passages, card sources and protected phrases', async t => {
   const {api, connection} = await setup(t);
   await api('/api/connection', {method:'PUT', body:connection});
-  const passages = Array.from({length:20}, (_, n) => n + '\u0001'.repeat(11000));
+  const passages = Array.from({length:25}, (_, n) => n + '\u0001'.repeat(11000));
+  const cards = passages.slice(5).map((source, index) => ({ id: `unit-${index + 1}`, source, wording: source, keepPhrase: source, priority: 'flexible' }));
   const body = {budget:10, instructions:'', sections:[
-    {id:'packed', title:'Packed', target:10, locked:true, text:passages.join(' '), constraints:{keep:passages, omit:[]}},
+    {id:'packed', title:'Packed', target:10, locked:true, text:passages.join(' '), constraints:{keep:passages.slice(0, 5), omit:[], cards}},
     {id:'empty', title:'Empty', target:0, locked:false, text:''}
   ]};
-  assert.ok(Buffer.byteLength(JSON.stringify(body)) > 2 * 1024 * 1024);
+  assert.ok(Buffer.byteLength(JSON.stringify(body)) > 4 * 1024 * 1024);
   const result = await api('/api/rewrite', {body});
   assert.equal(result.status, 200);
   assert.deepEqual(result.data.sections, [{id:'empty', text:''}]);

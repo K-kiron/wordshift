@@ -13,6 +13,7 @@
   gap: 12px;
 }
 .content-heading { align-items: center; margin-bottom: 20px; }
+.content-heading-actions { display: flex; flex-wrap: wrap; gap: 8px; flex-shrink: 0; }
 .content-heading h2 { margin: 0 0 3px; font-size: 19px; }
 .content-heading p, .content-help, .content-lane-empty, .content-warning p {
   margin: 0;
@@ -73,6 +74,8 @@
 .content-warning { font-size: 11px; border-left: 2px solid #cb9d55; padding: 5px 9px; margin-bottom: 9px; background: #fcf6e6; }
 .content-warning p { font-size: 11px; }
 #content-dialog { width: min(665px, 94vw); }
+.content-exchange-picker { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); gap: 12px; margin-bottom: 14px; }
+.content-exchange-picker select { display: block; width: 100%; min-width: 0; }
 #content-dialog .content-variant { border-top: 1px solid var(--line); padding: 9px 0; }
 #content-dialog .content-variant label, #content-dialog .content-donor label { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 3px 0; }
 #content-dialog .content-variant small, .content-donor small { color: var(--muted); font-weight: 400; font-size: 10px; margin: 0; }
@@ -104,8 +107,9 @@
 }
 @media(max-width: 639px) {
   .content-workspace { padding: 17px 15px; }
-  .content-heading { gap: 8px; align-items: start; }
+  .content-heading { flex-direction: column; gap: 8px; align-items: start; }
   .content-heading h2 { font-size: 17px; }
+  .content-exchange-picker { grid-template-columns: minmax(0, 1fr); gap: 4px; }
   .content-layout { grid-template-columns: minmax(0, 1fr); }
   .content-inspector { border-left: 0; border-top: 1px solid var(--line); padding: 12px 0 0; }
   .content-lanes { grid-template-columns: repeat(2, minmax(0, 1fr)); }

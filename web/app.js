@@ -111,7 +111,7 @@
     invalidate();const controller=new AbortController(), ticket={controller,revision};request=ticket;
     const payload={budget:state.budget,instructions:state.instructions,sections:state.sections.map(s=>({
       id:s.id,title:s.title,text:D.workingText(state,s.id),target:s.target,locked:s.locked,
-      ...(constraints[s.id]?.keep.length || constraints[s.id]?.omit.length ? {constraints:constraints[s.id]} : {})
+      ...(constraints[s.id].keep.length || constraints[s.id].omit.length || constraints[s.id].cards.length ? {constraints:constraints[s.id]} : {})
     }))};
     status(`Writing toward ${state.budget} words with ${connection.model}… Larger targets may take longer. Your accepted draft is safe.`);renderActions();
     try {
@@ -428,7 +428,7 @@
   $('import-file').onchange=async()=>{
     cancelImportRead();const ticket=importRevision;
     const file=$('import-file').files[0];$('import-file-name').textContent=file?file.name:'No file selected';if(!file)return;
-    if(file.size>8*1024*1024){$('import-message').textContent='Choose a file of at most 8 MB.';return;}
+    if(file.size>12*1024*1024){$('import-message').textContent='Choose a file of at most 12 MB.';return;}
     importLoading=true;$('import-message').textContent=`Reading ${file.name}…`;
     try{const text=await file.text();if(ticket!==importRevision)return;$('import-text').value=text;$('import-message').textContent=`Loaded ${file.name}. Import to replace this workspace.`;}catch{if(ticket===importRevision)$('import-message').textContent='The file could not be read.';}finally{if(ticket===importRevision)importLoading=false;}
   };

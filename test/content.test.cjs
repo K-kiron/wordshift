@@ -13,6 +13,7 @@ function example() {
 const pack = { id: 'unit-3', sectionId: 'section-2' };
 const shorten = { id: 'unit-1', level: 0 };
 const shelve = { id: 'unit-2', sectionId: null };
+const card = (id, source, priority = 'flexible') => ({ id, wording: source, source, priority, keepPhrase: '' });
 
 test('card locks persist and protect placement, wording and annotations independently of priority', () => {
   const state = D.updateUnit(example(), 'unit-1', { locked: true });
@@ -57,9 +58,9 @@ test('exchange measures the actual combined candidate and stages all selected ch
   assert.equal(D.counts(D.acceptAll(staged)).accepted, preview.afterWords);
   assert.deepEqual(D.validate(JSON.parse(D.serialize(staged))), staged);
   assert.deepEqual(D.contentConstraints(staged), {
-    'section-1': { keep: ['Waits varied.'], omit: ['Waiting times varied across individual study sites.'] },
-    'section-2': { keep: ['Recruitment used local registries.'], omit: [] },
-    'section-3': { keep: [], omit: ['Responses improved overall.'] }
+    'section-1': { keep: [], omit: ['Waiting times varied across individual study sites.'], cards: [card('unit-1', 'Waits varied.')] },
+    'section-2': { keep: [], omit: [], cards: [card('unit-3', 'Recruitment used local registries.')] },
+    'section-3': { keep: [], omit: ['Responses improved overall.'], cards: [] }
   });
   assert.equal(D.workingText(D.applyContent(D.setMode(state, 'free'), [pack]), 'section-2').includes('Recruitment'), true);
 });
@@ -77,7 +78,7 @@ test('coverage explains a rejected resize, pack and omission, then can reconnect
   assert.equal(D.unitCoverage(reviewed, 'unit-3').status, 'inventory');
   assert.equal(D.unitCoverage(reviewed, 'unit-2').sectionId, 'section-3');
   assert.equal(D.unitCoverage(reviewed, 'unit-1').level, 3);
-  assert.deepEqual(D.contentConstraints(reviewed)['section-1'].keep, [state.units[0].variants[3]]);
+  assert.deepEqual(D.contentConstraints(reviewed)['section-1'].cards, [card('unit-1', state.units[0].variants[3])]);
 });
 
 test('manual edits surface ambiguous and missing cards without replacing unrelated passages', () => {
@@ -105,11 +106,11 @@ test('packing respects passage order, untracked prose, section locks and require
   assert.throws(() => D.applyContent(D.updateSection(state, 'section-1', { locked: true }), [{ id: 'unit-1', sectionId: 'section-2' }]), /Unlock/);
   state = D.applyContent(state, [{ id: 'unit-1', sectionId: 'section-1', beforeId: 'unit-2' }]);
   assert.equal(D.workingText(state, 'section-1'), 'Last. First. Bridging prose.');
-  assert.deepEqual(D.contentConstraints(state)['section-1'].keep, ['Last.', 'First.']);
+  assert.deepEqual(D.contentConstraints(state)['section-1'].cards, [card('unit-1', 'Last.', 'required'), card('unit-2', 'First.')]);
   state = D.applyContent(state, [{ id: 'unit-1', sectionId: 'section-2' }]);
   assert.equal(D.workingText(state, 'section-2'), 'An untouched introduction.\n\nLast.');
   assert.ok(D.workingText(state, 'section-1').includes('Bridging prose.'));
-  assert.deepEqual(D.contentConstraints(state)['section-1'], { keep: ['First.'], omit: ['Last.'] });
+  assert.deepEqual(D.contentConstraints(state)['section-1'], { keep: [], omit: ['Last.'], cards: [card('unit-2', 'First.')] });
   const removed = D.removeSection(state, 'section-1');
   assert.equal(removed.units.find(u => u.id === 'unit-2').sectionId, null);
   assert.deepEqual(removed.units.find(u => u.id === 'unit-1').omissions, []);
@@ -121,7 +122,7 @@ test('required content can be condensed with explicitly supplied wording; altern
   state = D.updateUnit(state, 'unit-1', { variants: ['Timing improved nonsignificantly.', '', '', state.sections[0].text] });
   state = D.addUnit(state, { sectionId: null, text: 'Personal note for a future version.' });
   state = D.applyContent(state, [{ id: 'unit-1', level: 0 }]);
-  assert.deepEqual(D.contentConstraints(state), { 'section-1': { keep: ['Timing improved nonsignificantly.'], omit: ['Timing improved in the pilot, without statistical significance.'] } });
+  assert.deepEqual(D.contentConstraints(state), { 'section-1': { keep: [], omit: ['Timing improved in the pilot, without statistical significance.'], cards: [card('unit-1', 'Timing improved nonsignificantly.', 'required')] } });
   assert.equal(state.units[0].priority, 'required');
   assert.equal(state.sections[0].text, 'Timing improved in the pilot, without statistical significance.');
 });
@@ -144,13 +145,13 @@ test('a rejected prefix contraction and an incompatible rewrite cannot masquerad
   let state = D.addUnit(D.importText(full), { sectionId: 'section-1', text: full });
   state = D.updateUnit(state, 'unit-1', { variants: [short, '', '', full] });
   state = D.applyContent(state, [{ id: 'unit-1', level: 0 }]);
-  assert.deepEqual(D.contentConstraints(state)['section-1'], { keep: [short], omit: [full] });
+  assert.deepEqual(D.contentConstraints(state)['section-1'], { keep: [], omit: [full], cards: [card('unit-1', short)] });
   assert.throws(() => D.stage(state, [{ id: 'section-1', text: full }]), /omitted/);
   assert.throws(() => D.stage(state, [{ id: 'section-1', text: short + ' ' + short }]), /packed/);
   assert.equal(D.unitCoverage(D.rejectAll(state), 'unit-1').status, 'displaced');
   const restored = D.reconcileUnit(D.rejectAll(state), 'unit-1');
   assert.equal(restored.units[0].level, 3);
-  assert.deepEqual(D.contentConstraints(restored)['section-1'], { keep: [full], omit: [] });
+  assert.deepEqual(D.contentConstraints(restored)['section-1'], { keep: [], omit: [], cards: [card('unit-1', full)] });
 });
 
 test('an unrelated richer variant already present in the same section never becomes forbidden wording', () => {
@@ -158,7 +159,7 @@ test('an unrelated richer variant already present in the same section never beco
   let state = D.addUnit(D.importText(full + ' ' + other), { sectionId: 'section-1', text: full });
   state = D.updateUnit(state, 'unit-1', { variants: [compact, '', other, full] });
   state = D.applyContent(state, [{ id: 'unit-1', level: 0 }]);
-  assert.deepEqual(D.contentConstraints(state)['section-1'], { keep: [compact], omit: [full] });
+  assert.deepEqual(D.contentConstraints(state)['section-1'], { keep: [], omit: [full], cards: [card('unit-1', compact)] });
   const staged = D.stage(state, [{ id: 'section-1', text: compact + ' Sources agree. ' + other }]);
   assert.equal(D.unitCoverage(staged, 'unit-1').status, 'present');
 });
@@ -196,4 +197,106 @@ test('stale, overlapping, conflicting and invalid inputs fail atomically', () =>
   const legacy = { ...state };
   delete legacy.units;
   assert.deepEqual(D.validate(legacy).units, []);
+});
+
+test('rewrite evidence keeps semantic sources independent of the actual passages used for the next exchange', () => {
+  const source = 'Eighteen students chose the room.', flexible = 'The interface shows floors.', locked = 'Exactly 24 participated.';
+  let state = D.setMode(D.importText('# Results\n' + [source, flexible, locked].join(' ') + '\n\n# Discussion\nNext steps.'), 'free');
+  state = D.addUnit(state, { sectionId: 'section-1', text: source, priority: 'required' });
+  state = D.updateUnit(state, 'unit-1', { variants: ['18 chose it.', '', '', source] });
+  state = D.addUnit(state, { sectionId: 'section-1', text: flexible });
+  state = D.updateUnit(state, 'unit-2', { keepPhrase: 'floors' });
+  state = D.addUnit(state, { sectionId: 'section-1', text: locked });
+  state = D.updateUnit(state, 'unit-3', { locked: true });
+  const result = 'The room was selected by 18 students.', context = 'Users can compare floors.';
+  const text = [context, locked, result, 'Two floors were available.'].join(' ');
+  const anchors = [{ id: 'unit-1', text: result }, { id: 'unit-2', text: context }];
+  const rewrite = (doc, first) => D.stage(doc, [{ id: 'section-1', ...first }, { id: 'section-2', text: 'Next steps.' }]);
+  const saved = D.serialize(state);
+  assert.throws(() => rewrite(state, { text }), /packed content card/);
+  assert.throws(() => rewrite(state, { text: text.replace(locked, 'We had 24 participants.'), anchors }), /locked/);
+  assert.throws(() => rewrite(state, { text, anchors: [{ ...anchors[0], text: '' }, anchors[1]] }), /missing evidence/);
+  assert.throws(() => rewrite(state, { text, anchors: [anchors[0], { ...anchors[1], text: 'Users' }] }), /protected phrase/);
+  assert.throws(() => rewrite(state, { text, anchors: [anchors[0], { ...anchors[1], text: 'floors' }] }), /unique passage/);
+  assert.throws(() => rewrite(state, { text, anchors: [anchors[0], anchors[0]] }), /invalid card evidence/);
+  assert.throws(() => rewrite(state, { text, anchors: [{ ...anchors[0], text: locked }, anchors[1]] }), /unique passage/);
+  assert.equal(D.serialize(state), saved);
+  state = D.validate(JSON.parse(D.serialize(rewrite(state, { text, anchors }))));
+  assert.deepEqual(D.unitCoverage(state, 'unit-1'), {
+    status: 'present', sectionId: 'section-1', level: 3, start: text.indexOf(result), end: text.indexOf(result) + result.length, text: result
+  });
+  const plan = D.contentConstraints(state)['section-1'];
+  assert.deepEqual(plan.keep, [locked]);
+  assert.deepEqual(plan.cards.map(c => [c.wording, c.source, c.keepPhrase]), [[context, flexible, 'floors'], [result, source, '']]);
+  assert.deepEqual(state.units[0].variants, ['18 chose it.', '', '', source]);
+  const pinned = D.updateUnit(state, 'unit-1', { locked: true });
+  assert.deepEqual(D.contentConstraints(pinned)['section-1'].keep, [locked, result]);
+  assert.deepEqual(D.contentConstraints(pinned)['section-1'].lockedCards, [{ id: 'unit-1', source, wording: result }]);
+  assert.throws(() => rewrite(pinned, { text: text.replace(result, source), anchors: [anchors[1]] }), /locked/);
+  const rejectedLock = D.contentConstraints(D.rejectAll(pinned))['section-1'];
+  assert.deepEqual(rejectedLock.keep, [source, locked]);
+  assert.deepEqual(rejectedLock.lockedCards, [{ id: 'unit-1', source, wording: source }]);
+  const reviewed = D.acceptAll(state);
+  const contracted = D.applyContent(reviewed, [{ id: 'unit-1', level: 0 }]);
+  const undoSize = D.rejectAll(D.validate(JSON.parse(D.serialize(contracted))));
+  assert.equal(D.unitCoverage(undoSize, 'unit-1').status, 'displaced');
+  const rebound = D.reconcileUnit(undoSize, 'unit-1');
+  assert.equal(D.unitCoverage(rebound, 'unit-1').text, result);
+  assert.equal(D.unitCoverage(rebound, 'unit-1').level, 3);
+  const moved = D.applyContent(reviewed, [{ id: 'unit-1', sectionId: 'section-2' }]);
+  assert.ok(D.workingText(moved, 'section-2').endsWith(result));
+  assert.equal(D.workingText(moved, 'section-1').includes(result), false);
+  assert.deepEqual(D.contentConstraints(moved)['section-1'].omit, [result]);
+  const resized = D.applyContent(moved, [{ id: 'unit-1', level: 0 }]);
+  assert.equal(D.unitCoverage(resized, 'unit-1').text, '18 chose it.');
+  assert.equal(D.contentConstraints(resized)['section-2'].cards[0].source, '18 chose it.');
+});
+
+test('repeat generations and individual reviews preserve the correct accepted and working card wording', () => {
+  const original = 'Many readers compared floors.', rewrite = 'Readers checked floor numbers.', next = 'Readers reviewed each floor.';
+  let state = D.addUnit(D.importText(original + ' A separate note.'), { sectionId: 'section-1', text: original });
+  function rewriteTo(doc, quote, suffix) {
+    return D.stage(doc, [{ id: 'section-1', text: quote + ' ' + suffix, anchors: [{ id: 'unit-1', text: quote }] }]);
+  }
+  state = rewriteTo(state, rewrite, 'A separate note.');
+  const pinned = D.updateUnit(state, 'unit-1', { locked: true });
+  const lockingChange = D.pending(pinned).find(change => change.type === 'insert' && change.text.includes('checked'));
+  assert.throws(() => D.decide(pinned, 'section-1', lockingChange.index, 'reject'), /splits locked wording/);
+  assert.deepEqual(D.contentConstraints(D.rejectAll(pinned))['section-1'].keep, [original]);
+  const twice = rewriteTo(state, next, 'A separate note.');
+  assert.equal(D.unitCoverage(D.rejectAll(twice), 'unit-1').text, original);
+  state = D.acceptAll(state);
+  const revised = rewriteTo(state, next, 'A separate note. New conclusion.');
+  const suffix = D.pending(revised).find(change => change.type === 'insert' && change.text.includes('conclusion'));
+  const partial = D.decide(revised, 'section-1', suffix.index, 'accept');
+  assert.equal(D.unitCoverage(partial, 'unit-1').text, next);
+  const rollback = D.rejectAll(D.validate(JSON.parse(D.serialize(partial))));
+  assert.equal(D.unitCoverage(rollback, 'unit-1').text, rewrite);
+  assert.ok(rollback.sections[0].text.includes('New conclusion.'));
+  assert.equal(D.unitCoverage(D.acceptAll(partial), 'unit-1').text, next);
+  assert.equal(D.contentConstraints(rollback)['section-1'].cards[0].source, original);
+});
+
+test('omitted soft cards can return through generation, review, move, resizing or packing', () => {
+  const source = 'Readers compare rooms on small screens.';
+  let state = D.setMode(D.importText('# Background\n' + source + '\n\n# Conclusion\nOther text.'), 'free');
+  state = D.addUnit(state, { sectionId: 'section-1', text: source, priority: 'optional' });
+  state = D.updateUnit(state, 'unit-1', { variants: ['Readers compare rooms.', '', '', source] });
+  const write = (doc, text, quote) => D.stage(doc, [{ id: 'section-1', text, anchors: [{ id: 'unit-1', text: quote }] }, { id: 'section-2', text: 'Other text.' }]);
+  const removed = write(state, '', '');
+  assert.equal(D.unitCoverage(removed, 'unit-1').status, 'omitted');
+  assert.deepEqual(D.contentConstraints(removed)['section-1'].cards, [{ ...card('unit-1', source, 'optional'), wording: '' }]);
+  assert.equal(D.unitCoverage(D.rejectAll(removed), 'unit-1').text, source);
+  const accepted = D.acceptAll(removed);
+  assert.equal(D.unitCoverage(D.rejectAll(write(accepted, 'Rooms are compared.', 'Rooms are compared.')), 'unit-1').status, 'omitted');
+  for (const operation of [{ beforeId: null }, { level: 0 }, { sectionId: 'section-2' }]) {
+    const restored = D.applyContent(accepted, [{ id: 'unit-1', ...operation }]);
+    assert.equal(D.unitCoverage(restored, 'unit-1').status, 'present');
+    assert.equal(D.unitCoverage(restored, 'unit-1').text, operation.level === 0 ? 'Readers compare rooms.' : source);
+    assert.equal(D.unitCoverage(D.rejectAll(restored), 'unit-1').status, 'omitted');
+  }
+  const shelved = D.applyContent(accepted, [{ id: 'unit-1', sectionId: null }]);
+  assert.equal(D.unitCoverage(shelved, 'unit-1').status, 'inventory');
+  assert.deepEqual(D.contentConstraints(shelved)['section-1'].omit, [source]);
+  assert.throws(() => D.updateUnit(accepted, 'unit-1', { locked: true }), /Restore or reconnect/);
 });

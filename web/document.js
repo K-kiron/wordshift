@@ -1,6 +1,7 @@
 (function (root) {
   'use strict';
   const review = root.WordShiftReview || (typeof module !== 'undefined' && module.exports ? require('./review.js') : null);
+  const content = root.WordShiftContent || (typeof module !== 'undefined' && module.exports ? require('./content.js') : null);
   const segmenter = new Intl.Segmenter(undefined, { granularity: 'word' });
   const LIMITS = { sections: 12, characters: 300000, budget: 20000, shelf: 200, shelfCharacters: 300000 };
 
@@ -26,7 +27,7 @@
     return { target, actual, tolerance, met: target === 0 ? actual === 0 : actual > 0 && Math.abs(actual - target) <= tolerance, deviation: actual - target };
   }
   function create() {
-    return { version: 1, title: 'Untitled document', instructions: '', budget: 500, mode: 'fixed', sections: [{ id: 'section-1', title: 'Draft', text: '', target: 500, locked: false, kept: false }], draft: null, shelf: [] };
+    return { version: 1, title: 'Untitled document', instructions: '', budget: 500, mode: 'fixed', sections: [{ id: 'section-1', title: 'Draft', text: '', target: 500, locked: false, kept: false }], draft: null, shelf: [], units: [] };
   }
   function validate(raw) {
     object(raw);
@@ -71,6 +72,7 @@
       });
       if (state.shelf.reduce((sum, item) => sum + item.text.length, 0) > LIMITS.shelfCharacters) throw new RangeError('The shelf can hold at most 300000 characters. Remove a shelf item before saving more.');
     }
+    state.units = content.validateUnits(raw.units, ids);
     return state;
   }
   function sectionFor(state, id) {
@@ -170,10 +172,22 @@
     const state = validate(raw), editable = state.sections.filter(section => !section.locked);
     if (!Array.isArray(proposedSections) || proposedSections.length !== editable.length) throw new TypeError('Rewrite must contain every unlocked section exactly once.');
     const ids = new Set(editable.map(section => section.id));
+    const constraints = state.units.length ? api.contentConstraints(state) : {};
     for (const item of proposedSections) {
       object(item);
       if (!ids.delete(item.id)) throw new TypeError('Rewrite contains a duplicate, unknown, or protected section.');
-      proposal(state, item.id, string(item.text, 'Rewrite text', LIMITS.characters));
+      const text = string(item.text, 'Rewrite text', LIMITS.characters);
+      const plan = constraints[item.id];
+      if (plan) {
+        let position = 0;
+        for (const wording of plan.keep) {
+          const start = text.indexOf(wording, position);
+          if (start < 0 || text.indexOf(wording) !== text.lastIndexOf(wording)) throw new RangeError('The rewrite changed the wording, order, or location of packed content.');
+          position = start + wording.length;
+        }
+        if (plan.omit.some(wording => text.includes(wording))) throw new RangeError('The rewrite restored wording omitted from this section.');
+      }
+      proposal(state, item.id, text);
     }
     return validate(state);
   }
@@ -257,6 +271,12 @@
     const state = validate(raw), section = sectionFor(state, id);
     if (state.sections.length === 1) throw new RangeError('The last section cannot be removed.');
     if (section.locked) throw new RangeError('Unlock this section before removing it.');
+    if (state.units.some(unit => unit.sectionId === id && unit.locked)) throw new RangeError('Unlock the content units in this section before removing it.');
+    if (state.units.some(unit => unit.sectionId === id && unit.priority === 'required')) throw new RangeError('Move required content to another section before removing this one.');
+    for (const unit of state.units) {
+      if (unit.sectionId === id) unit.sectionId = null;
+      unit.omissions = unit.omissions.filter(entry => entry.sectionId !== id);
+    }
     state.sections = state.sections.filter(item => item.id !== id);
     const others = state.sections.filter(item => !item.locked);
     distribute(others, others.reduce((sum, item) => sum + item.target, 0) + section.target);
@@ -283,6 +303,7 @@
   function serialize(raw) { return JSON.stringify(validate(raw), null, 2); }
 
   const api = { create, validate, count, targetStatus, counts, workingText, pending, setBudget, allocate, transfer, setMode, updateMeta, updateSection, stage, decide, acceptAll, rejectAll, setText, importText, addSection, removeSection, serialize, restore, removeShelf };
+  Object.assign(api, content.buildApi({ validate, textFor, sectionFor, proposal, count }));
   root.WordShiftDocument = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
 })(typeof globalThis !== 'undefined' ? globalThis : window);

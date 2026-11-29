@@ -104,6 +104,102 @@ test('real API returns all-or-nothing unlocked proposals and never changes docum
   assert.equal(response.headers.get('cache-control'), 'no-store');
 });
 
+test('a valid rewrite can carry both a large escaped document and its packed passages', async t => {
+  const {api, connection} = await setup(t);
+  await api('/api/connection', {method:'PUT', body:connection});
+  const passages = Array.from({length:20}, (_, n) => n + '\u0001'.repeat(11000));
+  const body = {budget:10, instructions:'', sections:[
+    {id:'packed', title:'Packed', target:10, locked:true, text:passages.join(' '), constraints:{keep:passages, omit:[]}},
+    {id:'empty', title:'Empty', target:0, locked:false, text:''}
+  ]};
+  assert.ok(Buffer.byteLength(JSON.stringify(body)) > 2 * 1024 * 1024);
+  const result = await api('/api/rewrite', {body});
+  assert.equal(result.status, 200);
+  assert.deepEqual(result.data.sections, [{id:'empty', text:''}]);
+});
+
+test('detail suggestions send only the selected passage, preserve full wording and skip unavailable levels', async t => {
+  const requests = [];
+  let variants = ['One claim.', 'One specific claim.', 'One specific claim with details.'];
+  const { api, connection } = await setup(t, {}, async (req, res) => {
+    let body = '';
+    for await (const chunk of req) body += chunk;
+    requests.push(JSON.parse(body));
+    res.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify({ variants }) } }] }));
+  });
+  const text = '  One specific claim with details and qualifications.\n';
+  const suggest = (body, extraHeaders) => api('/api/content-variants', { body, extraHeaders });
+  assert.equal((await suggest({ text })).status, 409);
+  await api('/api/connection', { method: 'PUT', body: connection });
+  assert.equal((await suggest({ text }, { 'X-WordShift-Token': '' })).status, 403);
+  for (const input of [null, { text: ' ' }, { text: 'x'.repeat(12001) }, { text, keepPhrase: 'absent' }]) {
+    assert.equal((await suggest(input)).status, 400);
+  }
+  assert.equal(requests.length, 0);
+
+  const response = await suggest({ text, extra: 'This separate document should not be sent.' });
+  assert.equal(response.status, 200);
+  assert.deepEqual(response.data, { variants: [...variants, text] });
+  assert.equal(requests.length, 1);
+  assert.deepEqual(JSON.parse(requests[0].messages[1].content), { text });
+  assert.match(requests[0].messages[0].content, /Do not introduce facts/);
+  variants = ['Same size.', '', text];
+  assert.deepEqual((await suggest({ text })).data.variants, ['Same size.', '', '', text]);
+  variants = ['', connection.apiKey, ''];
+  const invalid = await suggest({ text });
+  assert.equal(invalid.status, 502);
+  assert.equal(JSON.stringify(invalid.data).includes(connection.apiKey), false);
+  variants = ['One claim.', 'claim with details', 'specific claim with details and qualifications'];
+  const protectedLevels = await suggest({ text, keepPhrase: 'with details' });
+  assert.deepEqual(protectedLevels.data.variants, ['', variants[1], variants[2], text]);
+  assert.deepEqual(JSON.parse(requests[3].messages[1].content), { text, keepPhrase: 'with details' });
+  assert.equal(requests.length, 4);
+});
+
+test('rewrites preserve packed passages in order and enforce omissions at each destination', async t => {
+  const kept = ['East plot', 'west plot'];
+  const constraints = { keep: kept, omit: ['soil sample'] };
+  const input = { budget: 8, instructions: '', sections: [
+    { id: 'edit', title: 'Locations', target: 4, locked: false, text: 'East plot, west plot.', constraints },
+    { id: 'other', title: 'Samples', target: 2, locked: false, text: 'soil sample', constraints: { keep: ['soil sample'], omit: [] } },
+    { id: 'notes', title: 'Notes', target: 2, locked: false, text: 'Notes follow.' }
+  ] };
+  const requests = [];
+  let result = 'East plot, west plot.';
+  let notes = 'Soil sampler.';
+  const { api, connection } = await setup(t, {}, async (req, res) => {
+    let body = '';
+    for await (const chunk of req) body += chunk;
+    const document = JSON.parse(JSON.parse(body).messages[1].content);
+    requests.push(document);
+    const id = document.generation.sectionId;
+    const text = { edit: result, other: 'soil sample', notes }[id];
+    res.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify({ sections: [{ id, text }] }) } }] }));
+  });
+  await api('/api/connection', { method: 'PUT', body: connection });
+  assert.equal((await api('/api/rewrite', { body: input })).status, 200);
+  assert.deepEqual(requests[0].sections[0].constraints, constraints);
+  for (result of ['Only the west plot.', 'west plot, East plot.', 'East plot, west plot, soil sample.', 'East plot East plot west plot']) {
+    const failure = await api('/api/rewrite', { body: input });
+    assert.equal(failure.status, 422);
+    assert.equal(failure.data.error.code, 'content_constraint_mismatch');
+    assert.equal(Object.hasOwn(failure.data, 'sections'), false);
+  }
+  result = 'East plot, west plot.';
+  notes = 'soil sample';
+  assert.equal((await api('/api/rewrite', { body: input })).data.error.code, 'content_constraint_mismatch');
+  notes = 'soil sampler';
+  assert.equal((await api('/api/rewrite', { body: input })).status, 200);
+  input.sections[2].text = 'A second soil sample.';
+  notes = 'soil sample';
+  assert.equal((await api('/api/rewrite', { body: input })).status, 200);
+  const calls = requests.length;
+  input.sections[0].target = 0;
+  input.budget = 4;
+  assert.equal((await api('/api/rewrite', { body: input })).status, 400);
+  assert.equal(requests.length, calls);
+});
+
 test('provider error JSON and partial or locked responses do not escape the API', async t => {
   let mode = 'error';
   const { api, connection } = await setup(t, {}, (_req, res) => {

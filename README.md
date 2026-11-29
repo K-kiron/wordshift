@@ -2,6 +2,8 @@
 
 WordShift is a local writing workspace for expanding and shortening text toward desired word counts. Import a draft, set section targets and proportions, add missing sections, and review each proposed addition or deletion before it becomes part of your draft.
 
+The **Content workspace** lets you decide which information earns a place in the article and what to shorten to make room for it.
+
 The original prepared-content prototype is preserved in [`demo/`](demo/README.md). The main workspace starts empty and works with your own sections and text.
 
 ## Run locally
@@ -26,6 +28,15 @@ Use **Test connection**, then **Save connection**. Testing checks the entered se
 
 The local server forwards requests using the provider's [chat completions interface](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create). Compatible providers can differ in supported models and response formats. The connection check uses the provider's models endpoint where supported; a successful check does not guarantee that every model can complete a rewrite.
 
+## Allocate content under a shared budget
+
+1. **Capture a passage.** Select unique wording within one section of the full article and choose **Make content card**. **Add a note** saves new material on the inventory shelf. **Copy to inventory** also lets you reuse a fragment from the Review Desk shelf. A click on a packed passage selects its card. **Show in article** locates the corresponding wording.
+2. **Choose its detail.** In **Edit detail levels**, enter Minimal, Concise, Detailed, or Full versions and describe which information each contains. You can ask a connected model to suggest alternatives from the Full text. Review the suggestions before saving them. For a qualification or figure, enter an exact phrase that each usable version must contain. Use **Must keep** for a packed unit that must stay in the article. Its wording can still be shortened while preserving the phrase. Use **Lock card** to freeze its current wording, level, and placement.
+3. **Pack and exchange.** Drag a card to another section, drop it before a card, or use the destination and position menus. Moving it to the inventory frees space. Drag the detail slider to compare wording and cost. When an addition needs room, preview a proposed combination or choose reductions from several cards. The preview measures the complete proposed text including unchanged passages. In **Redistribute**, an exchange can use spare capacity or reduce an existing overage. An exchange that grows the overage needs further reductions. **Free growth** permits an over-target preview. Section generation targets stay under the author's control.
+4. **Review and reuse.** Choose **Send to Review Desk** to stage the entire exchange. Accept or reject the wording there, edit the text manually, or undo the exchange. Project export and browser autosave preserve cards, wording levels, placements, and protection settings. If manual edits or review change an anchor, reconnect its card to identifiable wording or remove the card to release its constraints. Removing a card leaves the prose in place.
+
+Packing and author-written levels work locally. Requesting suggested levels sends the selected Full wording and its protected phrase to the configured provider. **Generate to targets** can rewrite the surrounding prose while preserving the exact packed passages in order. The request includes the active wording and relevant excluded wording from those cards. The workspace checks literal retention and omission. Authors review whether each formulation still conveys their intended meaning.
+
 ## Edit and review
 
 1. Import a `.txt`, `.md`, or exported project JSON file, or start with a writing brief. Imported section targets start at their existing word counts. Set the total target and adjust each section's target using its controls or the boundaries between sections. **Redistribute** keeps the total constant; **Free growth** changes the total as a section grows or shrinks.
@@ -48,7 +59,7 @@ OpenAI models such as `gpt-6-luna` and `gpt-4o-mini` can be configured for low-c
 
 Draft text and pending review decisions autosave in this browser's local storage. That storage can contain private prose and remains on the device until replaced or cleared. Browser cleanup, private browsing, or a changed local address can make saved work unavailable. Export project backups for anything you need to keep. **New document** replaces the saved workspace after confirmation; its session Undo history remains in memory until refresh. An unreadable saved workspace is preserved for recovery until you explicitly import or start a new document.
 
-The API key is held only in the local server process's memory. It is not saved in browser storage, project files, exports, or application logs. Restarting the server clears it, so enter it again for the next session. Rewrite requests send the document, including locked sections as context, its targets, and your instructions to the configured provider. Choose an endpoint you trust with that content.
+The API key is held only in the local server process's memory. It is not saved in browser storage, project files, exports, or application logs. Restarting the server clears it, so enter it again for the next session. Rewrite requests send the document, including locked sections as context, its targets, its content constraints, and your instructions to the configured provider. Choose an endpoint you trust with that content.
 
 ## Verify and develop
 

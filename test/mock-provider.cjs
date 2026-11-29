@@ -13,6 +13,13 @@ function createMockProvider() {
       for await (const chunk of req) { body += chunk; if (body.length > 768 * 1024) throw new Error('Too large'); }
       const request = JSON.parse(body);
       const document = JSON.parse(request.messages.find(message => message.role === 'user').content);
+      if (typeof document.text === 'string' && !document.sections) {
+        const sentences = [...new Intl.Segmenter(undefined, { granularity: 'sentence' }).segment(document.text)];
+        const variants = [1, 2, 3].map(length =>
+          length < sentences.length ? sentences.slice(0, length).map(part => part.segment).join('').trim() : '');
+        res.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify({ variants }) } }] }));
+        return;
+      }
       const sections = document.sections.filter(section => !section.locked).map(section => {
         const source = section.text.trim().split(/\s+/).filter(Boolean);
         const target = section.target;

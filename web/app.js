@@ -4,6 +4,30 @@
   const escape=value=>String(value).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   let state=D.create(), history=[], scope='all', selected=null, editor=null, controlIds='', csrfToken='', connection={configured:false,hasKey:false}, request=null, revision=0, timer=null, gesture=null, recovery=null, connectionBusy=false, connectionTest=null, importRevision=0, importLoading=false;
   const clone=value=>JSON.parse(JSON.stringify(value));
+  let highlightedUnit = null, passage = null, variantRequest = null;
+  const canvas = WordShiftContentUI.create({
+    root: $('content-workspace'), getState: () => state, change, notify, highlight, stageExchange,
+    isConnected: () => connection.configured,
+    async suggest(unit, {signal}) {
+      if (!connection.configured) throw new Error('Connect a model to suggest detail levels.');
+      variantRequest?.abort();
+      const controller = new AbortController();
+      variantRequest = controller;
+      const abort = () => controller.abort();
+      if (signal.aborted) abort();
+      signal.addEventListener('abort', abort, {once: true});
+      try {
+        const result = await api('content-variants', {
+          method: 'POST', body: {text: unit.variants[3], keepPhrase: unit.keepPhrase || ''}, signal: controller.signal
+        });
+        if (controller.signal.aborted || signal.aborted) throw new Error('Suggestion request cancelled.');
+        return result.variants;
+      } finally {
+        signal.removeEventListener('abort', abort);
+        if (variantRequest === controller) variantRequest = null;
+      }
+    }
+  });
   const snapshot=()=>({state:clone(state),scope,selected:selected&&{...selected}});
   function remember(value=snapshot()) { history.push(value);if(history.length>50)history.shift(); }
   function notify(message,error=false) { $('notice-text').textContent=message;$('notice').hidden=false;$('notice').classList.toggle('warning',error); }
@@ -14,6 +38,8 @@
   }
   function invalidate(message) {
     revision++;clearTimeout(timer);timer=null;
+    variantRequest?.abort();
+    clearPassage();
     if(request){request.controller.abort();request=null;status(message||'Request cancelled because the document changed.');}
   }
   function save() {
@@ -36,6 +62,17 @@
     const card=selected&&$('change-review').querySelector(`[data-review-id="${selected.id}"][data-review-index="${selected.index}"]`);
     if(card){card.querySelector('button').focus({preventScroll:true});card.scrollIntoView({block:'nearest'});}
     else (state.draft?$('review-section'):$('undo')).focus({preventScroll:true});
+  }
+  function stageExchange(next) {
+    const affected = new Set(next.sections.filter(section =>
+      D.workingText(state, section.id) !== D.workingText(next, section.id)
+    ).map(section => section.id));
+    if (!change(() => next, {paint:false})) return false;
+    scope = 'all';
+    select(D.pending(state).find(fragment => affected.has(fragment.sectionId)));
+    render();
+    if (selected && affected.has(selected.id)) focusSelected();
+    return true;
   }
   function decide(id,index,decision,before,after) {
     if(state.sections.find(s=>s.id===id)?.text!==before||D.workingText(state,id)!==after)return notify('The proposal changed. Select the fragment again.');
@@ -68,8 +105,14 @@
     if(!connection.configured){connectionFields();$('connection-dialog').showModal();return;}
     if(!state.sections.some(s=>D.workingText(state,s.id).trim())&&!state.instructions.trim()){const message='Import source text or add a writing brief before generating a draft.';status(message);return notify(message,true);}
     if(!state.sections.some(s=>!s.locked)){const message='All sections are locked. Unlock a section to rewrite it.';status(message);return notify(message);}
+    let constraints;
+    try { constraints = D.contentConstraints(state); }
+    catch (error) { status(error.message); notify(error.message, true); return; }
     invalidate();const controller=new AbortController(), ticket={controller,revision};request=ticket;
-    const payload={budget:state.budget,instructions:state.instructions,sections:state.sections.map(s=>({id:s.id,title:s.title,text:D.workingText(state,s.id),target:s.target,locked:s.locked}))};
+    const payload={budget:state.budget,instructions:state.instructions,sections:state.sections.map(s=>({
+      id:s.id,title:s.title,text:D.workingText(state,s.id),target:s.target,locked:s.locked,
+      ...(constraints[s.id]?.keep.length || constraints[s.id]?.omit.length ? {constraints:constraints[s.id]} : {})
+    }))};
     status(`Writing toward ${state.budget} words with ${connection.model}… Larger targets may take longer. Your accepted draft is safe.`);renderActions();
     try {
       const result=await api('rewrite',{method:'POST',body:payload,signal:controller.signal});
@@ -154,16 +197,81 @@
     });
     document.querySelectorAll('[data-mode]').forEach(button=>button.setAttribute('aria-pressed',button.dataset.mode===state.mode));
   }
-  function marked(section) {
+  function highlight(unit, {scroll = false} = {}) {
+    highlightedUnit = unit?.id || null;
+    const preview = $('article-preview');
+    for (const mark of preview.querySelectorAll('[data-article-unit]')) {
+      mark.classList.toggle('active-unit', mark.dataset.articleUnit === highlightedUnit);
+    }
+    if (scroll && highlightedUnit) {
+      const mark = preview.querySelector(`[data-article-unit="${highlightedUnit}"]`);
+      mark?.focus({preventScroll:true});
+      mark?.scrollIntoView({block:'center'});
+    }
+  }
+  function clearPassage() {
+    passage = null;
+    $('capture-passage').disabled = true;
+  }
+  function readPassage() {
+    const selection = document.getSelection();
+    if (!selection.rangeCount || selection.isCollapsed) return clearPassage();
+    const range = selection.getRangeAt(0);
+    const parent = node => node.nodeType === 1 ? node : node.parentElement;
+    const copy = parent(range.startContainer)?.closest('.article-copy');
+    if (!copy || !copy.contains(range.endContainer) || !$('article-preview').contains(copy)) return clearPassage();
+    const fragment = range.cloneContents();
+    // A struck-through fragment belongs only to the accepted side.
+    if (parent(range.commonAncestorContainer)?.closest('del, .article-empty') || fragment.querySelector('del, .article-empty')) return clearPassage();
+    const text = range.toString().trim(), sectionId = copy.closest('[data-preview-section]').dataset.previewSection;
+    if (!text || !D.workingText(state, sectionId).includes(text)) return clearPassage();
+    passage = {sectionId, text};
+    $('capture-passage').disabled = false;
+  }
+  function marked(section, ranges) {
     const current=D.workingText(state,section.id);
-    if(!$('show-changes').checked)return escape(current);
-    return WordShiftDiff.diff(section.text,current).map((part,index)=>part.type==='equal'?escape(part.text):part.text.split(/(\r\n|\r|\n)/).map(line=>/^[\r\n]*$/.test(line)?escape(line):`<button class="inline-review" data-select-section="${section.id}" data-select-part="${index}" aria-pressed="${selected?.id===section.id&&selected.index===index}" aria-label="Review ${part.type==='insert'?'addition':'deletion'} in ${escape(section.title)}: ${escape(part.text.trim().slice(0,80)||'spacing change')}"><${part.type==='insert'?'ins':'del'} class="${part.type==='insert'?'diff-added':'diff-removed'}">${escape(line)}</${part.type==='insert'?'ins':'del'}></button>`).join('')).join('');
+    const parts = $('show-changes').checked ? WordShiftDiff.diff(section.text,current) : [{type:'equal',text:current}];
+    let offset = 0, rangeIndex = 0;
+    return parts.map((part, index) => {
+      function segment(text, unitId) {
+        if (!text) return '';
+        if (part.type === 'equal' && !unitId) return escape(text);
+        const reviewable = part.type !== 'equal';
+        const classes = [reviewable && 'inline-review', unitId && 'article-unit', unitId && highlightedUnit === unitId && 'active-unit'].filter(Boolean).join(' ');
+        const reviewAttrs = reviewable ? `data-select-section="${section.id}" data-select-part="${index}" aria-pressed="${selected?.id===section.id&&selected.index===index}"` : '';
+        const unitAttrs = unitId ? `data-article-unit="${unitId}"` : '';
+        const attrs = `class="${classes}" ${reviewAttrs} ${unitAttrs} title="${reviewable ? 'Review this change' : 'Open content card'}"`;
+        return text.split(/(\r\n|\r|\n)/).map(line => {
+          if (!line || /^[\r\n]+$/.test(line)) return escape(line);
+          const wording = escape(line);
+          const markup = part.type === 'equal' ? wording : part.type === 'insert' ? `<ins class="diff-added">${wording}</ins>` : `<del class="diff-removed">${wording}</del>`;
+          return `<button type="button" ${attrs}>${markup}</button>`;
+        }).join('');
+      }
+      if (part.type === 'delete') return segment(part.text);
+      const end = offset + part.text.length;
+      let html = '';
+      while (offset < end) {
+        while (ranges[rangeIndex]?.end <= offset) rangeIndex++;
+        const range = ranges[rangeIndex];
+        const inside = range && range.start <= offset;
+        const stop = Math.min(end, inside ? range.end : range?.start ?? end);
+        html += segment(current.slice(offset, stop), inside ? range.id : null);
+        offset = stop;
+      }
+      return html;
+    }).join('');
   }
   function renderDocument(counts,pending) {
     if(document.activeElement!==$('document-title'))$('document-title').value=state.title;
     if(document.activeElement!==$('instructions'))$('instructions').value=state.instructions;
     $('draft-state').textContent=pending.length?`${pending.length} pending changes`:'Accepted draft';
-    const copies=new Map(state.sections.map(section=>[section.id,marked(section)])), preview=$('article-preview'), scroll=preview.scrollTop;
+    const ranges = new Map(state.sections.map(s => [s.id, []]));
+    for (const [id, coverage] of Object.entries(D.unitCoverages(state))) {
+      if (coverage.status === 'present') ranges.get(coverage.sectionId).push({...coverage,id});
+    }
+    for (const spans of ranges.values()) spans.sort((a,b) => a.start-b.start);
+    const copies=new Map(state.sections.map(section=>[section.id,marked(section,ranges.get(section.id))])), preview=$('article-preview'), scroll=preview.scrollTop;
     const additions=pending.filter(change=>change.type==='insert').length, deletions=pending.length-additions;
     $('preview-summary').textContent=`${state.sections.length} section${state.sections.length===1?'':'s'} · ${counts.working} working / ${counts.accepted} accepted words · ${additions} pending addition${additions===1?'':'s'} · ${deletions} pending deletion${deletions===1?'':'s'}`;
     preview.innerHTML=state.sections.map(section=>{
@@ -178,7 +286,16 @@
       editor=button.dataset.edit;const section=state.sections.find(s=>s.id===editor);$('edit-heading').textContent=`Edit ${section.title}`;$('edit-text').value=section.text;$('edit-count').textContent=`${D.count($('edit-text').value)} words`;$('edit-dialog').showModal();$('edit-text').focus();
     });
     document.querySelectorAll('[data-remove]').forEach(button=>button.onclick=()=>confirmAction('Remove this section?','Its text and pending suggestions will be removed. Undo can restore it during this session.',()=>change(doc=>D.removeSection(doc,button.dataset.remove))));
-    document.querySelectorAll('[data-select-section]').forEach(button=>button.onclick=()=>{scope=button.dataset.selectSection;selected={id:scope,index:Number(button.dataset.selectPart)};render();focusSelected();});
+    document.querySelectorAll('[data-select-section]').forEach(button=>button.onclick=()=>{
+      if (document.getSelection?.()?.type === 'Range') return;
+      if (button.dataset.articleUnit) canvas.select(button.dataset.articleUnit, false);
+      scope=button.dataset.selectSection;selected={id:scope,index:Number(button.dataset.selectPart)};render();focusSelected();
+    });
+    document.querySelectorAll('[data-article-unit]').forEach(mark => {
+      if (!mark.dataset.selectSection) mark.onclick = () => {
+        if (document.getSelection?.()?.type !== 'Range') canvas.select(mark.dataset.articleUnit);
+      };
+    });
   }
   function renderReview(counts,pending) {
     $('review-section').innerHTML=`<option value="all">All sections (${pending.length})</option>`+state.sections.map(s=>`<option value="${s.id}">${escape(s.title)} (${pending.filter(c=>c.sectionId===s.id).length})</option>`).join('');$('review-section').value=scope;
@@ -195,11 +312,12 @@
   }
   function renderShelf() {
     $('shelf-summary').textContent=`Shelf (${state.shelf.length})`;
-    $('shelf-items').innerHTML=state.shelf.map(item=>`<article class="shelf-card"><h3>${escape(item.sectionTitle)} · ${D.count(item.text)} words</h3><p>${escape(item.text)}</p><label for="destination-${item.id}">Restore to section</label><select id="destination-${item.id}">${state.sections.map(section=>`<option value="${section.id}" ${section.locked?'disabled':''}>${escape(section.title)}${section.locked?' (locked)':''}</option>`).join('')}</select><div class="review-actions"><button data-restore="${item.id}">Restore to preview</button><button data-shelf-remove="${item.id}">Remove from shelf</button></div></article>`).join('')||'<p class="shelf-empty">Accepted deletions and rejected additions will appear here.</p>';
+    $('shelf-items').innerHTML=state.shelf.map(item=>`<article class="shelf-card"><h3>${escape(item.sectionTitle)} · ${D.count(item.text)} words</h3><p>${escape(item.text)}</p><label for="destination-${item.id}">Restore to section</label><select id="destination-${item.id}">${state.sections.map(section=>`<option value="${section.id}" ${section.locked?'disabled':''}>${escape(section.title)}${section.locked?' (locked)':''}</option>`).join('')}</select><div class="review-actions"><button data-restore="${item.id}">Restore to preview</button><button data-shelf-note="${item.id}">Copy to inventory</button><button data-shelf-remove="${item.id}">Remove from shelf</button></div></article>`).join('')||'<p class="shelf-empty">Accepted deletions and rejected additions will appear here.</p>';
     state.shelf.forEach(item=>{
       const destination=$(`destination-${item.id}`), original=state.sections.find(section=>section.id===item.sectionId&&!section.locked), fallback=state.sections.find(section=>!section.locked);
       destination.value=(original||fallback||state.sections[0]).id;destination.disabled=!fallback;
       const button=document.querySelector(`[data-restore="${item.id}"]`);button.disabled=!fallback;
+      document.querySelector(`[data-shelf-note="${item.id}"]`).onclick = () => canvas.addNote(item.text);
       button.onclick=()=>{
         const id=destination.value;
         if(!change(doc=>D.restore(doc,item.id,id),{paint:false}))return;
@@ -223,6 +341,7 @@
     if(scope!=='all'&&!state.sections.some(s=>s.id===scope))scope='all';
     const pending=D.pending(state), scoped=availableChanges(pending);if(!scoped.some(isSelected))select(scoped[0]);
     const counts=D.counts(state);renderBudget(counts);renderDocument(counts,pending);renderReview(counts,pending);renderShelf();renderActions();
+    canvas.render();
   }
   function confirmAction(title,message,action) {
     $('confirm-title').textContent=title;$('confirm-message').textContent=message;$('confirm-action').onclick=()=>{action();$('confirm-dialog').close();};$('confirm-dialog').showModal();
@@ -272,11 +391,22 @@
   $('auto-rewrite').onchange=()=>{try{localStorage.setItem(PREFS,JSON.stringify({autoRewrite:$('auto-rewrite').checked}));}catch{}clearTimeout(timer);timer=null;status($('auto-rewrite').checked?'Automatic rewriting is on. A settled target change sends one revision request.':'Automatic rewriting is off. Use Generate to targets when ready.');};
   $('total-range').oninput=()=>{startGesture();if(change(doc=>D.setBudget(doc,Number($('total-range').value)),{record:false}))allocationFeedback();};$('total-range').onchange=endGesture;for(const event of ['pointerup','pointercancel','blur'])$('total-range').addEventListener(event,endGesture);numberInput('total-number',(doc,n)=>D.setBudget(doc,n));
   document.querySelectorAll('[data-mode]').forEach(button=>button.onclick=()=>change(doc=>D.setMode(doc,button.dataset.mode)));
-  $('show-changes').onchange=render;
+  $('show-changes').onchange=()=>{clearPassage();render();};
+  $('article-preview').addEventListener('pointerup', readPassage);
+  $('article-preview').addEventListener('keyup', readPassage);
+  document.addEventListener('selectionchange', () => {
+    if (document.activeElement !== $('capture-passage') && !document.getSelection().isCollapsed) readPassage();
+  });
+  $('capture-passage').onmousedown = event => event.preventDefault();
+  $('capture-passage').onclick = () => {
+    if (!passage) return;
+    const {sectionId, text} = passage;
+    canvas.capture(sectionId, text);
+  };
   $('review-section').onchange=()=>{scope=$('review-section').value;select(null);render();};
   for(const [id,step] of [['review-prev',-1],['review-next',1]])$(id).onclick=()=>{const pending=availableChanges(),index=pending.findIndex(isSelected),next=pending[index+step];if(next){select(next);render();focusSelected();}};
   $('accept-all').onclick=()=>change(D.acceptAll);$('reject-all').onclick=()=>change(D.rejectAll);
-  $('undo').onclick=()=>{const last=history.pop();if(!last)return;invalidate();state=last.state;scope=last.scope;selected=last.selected;save();render();status('Restored the previous document state.');};
+  $('undo').onclick=()=>{const last=history.pop();if(!last)return;invalidate();canvas.reset();state=last.state;scope=last.scope;selected=last.selected;save();render();status('Restored the previous document state.');};
   $('document-title').oninput=()=>change(doc=>D.updateMeta(doc,{title:$('document-title').value}),{paint:false});
   $('instructions').oninput=()=>change(doc=>D.updateMeta(doc,{instructions:$('instructions').value}),{paint:false});
   $('add-section').onclick=()=>{
@@ -298,7 +428,7 @@
   $('import-file').onchange=async()=>{
     cancelImportRead();const ticket=importRevision;
     const file=$('import-file').files[0];$('import-file-name').textContent=file?file.name:'No file selected';if(!file)return;
-    if(file.size>6*1024*1024){$('import-message').textContent='Choose a file smaller than 6 MB.';return;}
+    if(file.size>8*1024*1024){$('import-message').textContent='Choose a file of at most 8 MB.';return;}
     importLoading=true;$('import-message').textContent=`Reading ${file.name}…`;
     try{const text=await file.text();if(ticket!==importRevision)return;$('import-text').value=text;$('import-message').textContent=`Loaded ${file.name}. Import to replace this workspace.`;}catch{if(ticket===importRevision)$('import-message').textContent='The file could not be read.';}finally{if(ticket===importRevision)importLoading=false;}
   };
@@ -313,6 +443,7 @@
       else if(trimmed.startsWith('{')){try{parsed=JSON.parse(trimmed);}catch{if(/"version"\s*:/.test(trimmed))throw new Error('This project file is not valid JSON.');}}
       const isProject=parsed&&typeof parsed==='object'&&('version' in parsed||'sections' in parsed);
       const next=projectFile||isProject?D.validate(parsed):D.importText(text);
+      canvas.reset();
       recovery=null;$('storage-notice').hidden=true;$('recovery').hidden=true;
       if(!change(()=>next))save();scope='all';select(null);render();$('import-dialog').close();$('import-file').value='';$('import-file-name').textContent='No file selected';notify('Imported your writing. Set the targets, then request a revision.');
     }catch(error){$('import-message').textContent=`Import failed. ${error.message}`;}
@@ -324,12 +455,12 @@
     else download(`# ${state.title}\n\n`+state.sections.map(s=>`## ${s.title}\n\n${kind==='working'?D.workingText(state,s.id):s.text}`).join('\n\n'),'wordshift-'+kind+'.md');
     $('export-dialog').close();
   });
-  $('new-document').onclick=()=>confirmAction('Start a new document?','The saved workspace on this browser will be replaced. Export a project first to keep a permanent copy. Undo is available until you refresh.',()=>{recovery=null;$('storage-notice').hidden=true;$('recovery').hidden=true;if(!change(()=>D.create()))save();scope='all';select(null);render();});
+  $('new-document').onclick=()=>confirmAction('Start a new document?','The saved workspace on this browser will be replaced. Export a project first to keep a permanent copy. Undo is available until you refresh.',()=>{canvas.reset();recovery=null;$('storage-notice').hidden=true;$('recovery').hidden=true;if(!change(()=>D.create()))save();scope='all';select(null);render();});
   $('notice-dismiss').onclick=()=>$('notice').hidden=true;
   $('recovery').onclick=()=>download(recovery,'wordshift-recovery.json','application/json');
   try {const saved=localStorage.getItem(STORAGE);if(saved)state=D.validate(JSON.parse(saved));}
   catch {try{recovery=localStorage.getItem(STORAGE);}catch{}$('storage-message').textContent='The saved workspace could not be opened. Download its recovery copy before starting again.';$('storage-notice').hidden=false;$('recovery').hidden=!recovery;}
   try{$('auto-rewrite').checked=JSON.parse(localStorage.getItem(PREFS)||'{}').autoRewrite===true;}catch{}
   render();
-  api('session').then(data=>{csrfToken=data.csrfToken;connection=data.connection;renderActions();status(connection.configured?'Model configured. Ready to revise your writing.':'Connect a model when you are ready. Your writing stays local until you rewrite.');}).catch(()=>{notify('The local service is unavailable. Start this workspace with npm start; opening the HTML file directly cannot connect a model.',true);status('Local service unavailable.');});
+  api('session').then(data=>{csrfToken=data.csrfToken;connection=data.connection;renderActions();status(connection.configured?'Model configured. Ready to revise your writing.':'Connect a model when you are ready. Your writing stays local until you request model suggestions or a rewrite.');}).catch(()=>{notify('The local service is unavailable. Start this workspace with npm start; opening the HTML file directly cannot connect a model.',true);status('Local service unavailable.');});
 })();

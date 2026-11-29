@@ -381,38 +381,27 @@
     function donorOperation(id, value) {
       return value === 'shelf' ? { id, sectionId: null } : { id, level: Number(value) };
     }
-    function fundingOptions(primary, donors) {
-      let initial;
-      try { initial = D.previewContent(getState(), [primary]); } catch { return []; }
-      const needed = -initial.remaining;
-      if (needed <= 0) return [];
-      const options = [];
-      const choices = donors.flatMap(({ unit, choices }) => choices.map(choice => ({ id: unit.id, sectionId: unit.sectionId, ...choice })));
-      const shorter = choices.filter(choice => choice.value !== 'shelf');
-      function include(name, selected) {
-        if (!selected.length) return;
-        try {
-          const plan = D.previewContent(getState(), [primary, ...selected.map(c => donorOperation(c.id, c.value))]);
-          if (plan.canApply && initial.afterWords > plan.afterWords) options.push({ name, selected, saved: initial.afterWords - plan.afterWords });
-        } catch { /* An anchor shared with the incoming wording can invalidate a combination. */ }
+    function fundingOption(plan, index, units) {
+      const sections = [...new Set(plan.selected.map(choice => choice.sectionId))];
+      const shelved = plan.selected.filter(choice => choice.value === 'shelf');
+      let title;
+      if (plan.kind === 'spread') {
+        title = sections.length > 1 ? `Share cuts across ${sections.length} sections` : 'Share cuts across passages';
+      } else if (shelved.length) {
+        title = shelved.length === 1 ? `Shelve a passage from ${sectionName(shelved[0].sectionId)}` : `Shelve ${shelved.length} passages`;
+      } else {
+        title = sections.length === 1 ? `Compress ${sectionName(sections[0])}` : 'Compress passages in multiple sections';
       }
-      for (const [action, candidates] of [['Compress', shorter], ['Shelve', choices.filter(choice => choice.value === 'shelf')]]) {
-        const best = candidates.filter(choice => -choice.delta >= needed).sort((a, b) => b.delta - a.delta)[0];
-        if (best) include(action + ' · ' + sectionName(best.sectionId), [best]);
-      }
-      // Try a smaller reduction first so a second card can share the cost.
-      const distributed = [], used = new Set();
-      let gap = needed;
-      const ordered = [...shorter].sort((a, b) => Math.abs(-a.delta - needed / 2) - Math.abs(-b.delta - needed / 2));
-      for (const choice of ordered) {
-        if (used.has(choice.id) || (!used.size && -choice.delta >= needed)) continue;
-        distributed.push(choice);
-        used.add(choice.id);
-        gap += choice.delta;
-        if (gap <= 0) break;
-      }
-      if (gap <= 0 && distributed.length > 1) include('Spread across ' + distributed.length + ' units', distributed);
-      return options;
+      const steps = plan.selected.map(choice => {
+        const section = sectionName(choice.sectionId);
+        const action = choice.value === 'shelf' ? 'Move to inventory' : `Shorten to ${choice.label}`;
+        const passage = choice.value === 'shelf' ? wording(units.get(choice.id)) : choice.text;
+        return `<span class="content-funding-step"><span><b>${escape(section)}</b> · ${escape(action)} · ${signed(choice.delta)}w</span>
+          <span class="content-funding-passage">${escape(excerpt(passage))}</span></span>`;
+      }).join('');
+      return `<button type="button" class="content-funding-option" data-content-funding="${index}" aria-pressed="false">
+        <span class="content-funding-head"><strong>Option ${String.fromCharCode(65 + index)} · ${escape(title)}</strong><b>−${plan.saved}w</b></span>
+        ${steps}<span class="content-funding-total">Projected ${plan.afterWords} / ${plan.budget} words${plan.withinBudget ? '' : ` · ${plan.afterWords - plan.budget} over target`}</span></button>`;
     }
     function startExchange(cardId = selectedId, sectionId, focus = 'content-exchange-card') {
       const state = getState();
@@ -437,7 +426,12 @@
       const unit = selectedUnit();
       if (!unit || unit.locked || !changed(primary)) return;
       const controls = eligibleDonors(primary);
-      const presets = fundingOptions(primary, controls);
+      const state = getState();
+      let initial;
+      try { initial = D.previewContent(state, [primary]); } catch { /* The projection shows the specific conflict. */ }
+      const presets = initial ? global.WordShiftExchangePlans.suggest(initial, controls, selected =>
+        D.previewContent(state, [primary, ...selected.map(choice => donorOperation(choice.id, choice.value))])) : [];
+      const units = new Map(controls.map(({ unit }) => [unit.id, unit]));
       const target = primary.sectionId === null ? 'Move to inventory' : sectionName(primary.sectionId);
       const proposed = proposedWording(unit, primary.level);
       const selectors = picker ? `<div class="content-exchange-picker">
@@ -446,16 +440,18 @@
         <label for="content-exchange-destination">Add to section<select id="content-exchange-destination">${picker.sections.map(section =>
           option(section.id, section.title || 'Untitled section', section.id === primary.sectionId)).join('')}</select></label></div>` : '';
       openDialog(picker ? 'Content Exchange' : 'Preview content exchange', `${selectors}<div class="content-exchange-source">
-        <strong>${escape(target)}</strong><span>${levels[primary.level]} · ${D.count(proposed)} words</span>
+        <strong>${escape(target)}</strong><span>${levels[primary.level]} · ${initial?.delta > 0 ? 'Adds ' + initial.delta : D.count(proposed)} words</span>
         <p>${escape(proposed)}</p></div>
+        <div class="content-donors"><h3 id="content-funding-heading">Choose what makes room</h3>
+        ${presets.length ? `<div class="content-funding-options" role="group" aria-labelledby="content-funding-heading">${presets.map((plan, index) =>
+          fundingOption(plan, index, units)).join('')}</div>` :
+          initial?.remaining >= 0 ? '<p>This exchange already fits the word budget.</p>' :
+          '<p>No preset is available for this exchange. A shorter saved detail level on another unlocked card can free more words.</p>'}
+        ${controls.length ? `<details id="content-customize"${!presets.length && initial?.remaining < 0 ? ' open' : ''}>
+          <summary>Customize reductions</summary>${controls.map(donorRow).join('')}</details>` : ''}</div>
         <div class="content-exchange-cap" id="content-projection" role="status"></div>
-        <div class="content-donors"><h3>Make room</h3>
-        ${presets.length ? `<div class="content-funding-options">${presets.map((plan, index) =>
-          `<button type="button" class="content-outline" data-content-funding="${index}">${escape(plan.name)} · −${plan.saved}w</button>`).join('')}</div>` : ''}
-        ${controls.length ? '<p>Choose any combination of shorter versions or shelf moves.</p>' + controls.map(donorRow).join('') :
-          '<p>Capture another passage to make room here. A must-keep passage needs a shorter saved version.</p>'}</div>
         <div id="content-prose"></div><div class="dialog-actions"><button id="content-stage" type="button" class="primary">Send to Review Desk</button></div>`, picker?.focus || 'content-close');
-      exchange = { primary: { ...primary }, controls, operations: [] };
+      exchange = { primary: { ...primary }, controls, presets, operations: [] };
       if (picker) {
         const card = find('content-exchange-card'), destination = find('content-exchange-destination');
         for (const input of [card, destination]) input.onchange = () => {
@@ -489,17 +485,23 @@
     }
     function renderProjection() {
       if (!exchange || !freshDialog()) return;
-      const ops = [{ ...exchange.primary }];
+      const ops = [{ ...exchange.primary }], choicesById = new Map();
       for (const { unit, choices } of exchange.controls) {
         const value = find('donor-' + unit.id).value;
         const choice = choices.find(item => item.value === value);
         if (!choice) { find('after-' + unit.id).innerHTML = ''; continue; }
+        choicesById.set(unit.id, value);
         ops.push(donorOperation(unit.id, choice.value));
         find('after-' + unit.id).innerHTML = choice.text ?
           `<p class="content-compare">${wordingDiff(wording(unit), choice.text)}</p>` :
           '<p>Wording will move to the inventory shelf.</p>';
       }
       exchange.operations = ops;
+      for (const button of findAll('[data-content-funding]')) {
+        const selected = exchange.presets[Number(button.dataset.contentFunding)].selected;
+        const matches = choicesById.size === selected.length && selected.every(choice => choicesById.get(choice.id) === choice.value);
+        button.setAttribute('aria-pressed', String(matches));
+      }
       const projection = find('content-projection'), prose = find('content-prose'), stage = find('content-stage');
       try {
         const plan = D.previewContent(getState(), ops);

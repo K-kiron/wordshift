@@ -8,7 +8,7 @@ const { ProviderError, validateConnection, publicConnection, rewrite, contentVar
 
 const STATIC_FILES = new Map([
   ['/', ['web/index.html', 'text/html; charset=utf-8']],
-  ...['app.js', 'document.js', 'diff.js', 'review.js', 'content.js', 'content-ui.js'].map(name => [`/${name}`, [`web/${name}`, 'text/javascript; charset=utf-8']]),
+  ...['app.js', 'document.js', 'diff.js', 'review.js', 'content.js', 'exchange-plans.js', 'content-ui.js'].map(name => [`/${name}`, [`web/${name}`, 'text/javascript; charset=utf-8']]),
   ['/style.css', ['web/style.css', 'text/css; charset=utf-8']],
   ['/content.css', ['web/content.css', 'text/css; charset=utf-8']],
   ['/demo/', ['demo/dist/index.html', 'text/html; charset=utf-8']],

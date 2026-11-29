@@ -964,3 +964,47 @@ test('Content Exchange opens from the workspace and funds a new inventory note a
   assert.ok(D.workingText(working, 'section-2').includes(detail));
   assert.ok(D.counts(working).working <= working.budget);
 });
+
+test('exchange presets offer distinct complete reductions and let the writer compare them before review', async () => {
+  const D = require('../web/document.js');
+  const cards = [
+    ['Background', 'Small screens make it hard to compare room names, floor numbers, and seats while remembering which rooms were checked.', 'flexible', 'Readers compare rooms.', 'Readers compare rooms and remember earlier choices.'],
+    ['Results', 'Eighteen students chose the intended room using the map on their first attempt, compared with twelve using the list in this simulation.', 'required', 'Maps led in this simulation.', 'More students chose correctly with the map in this simulation.'],
+    ['Conclusion', 'A floor map may help readers rule out distant rooms when rooms on different floors have similar names.', 'optional', 'Maps may clarify distance.', 'Maps may help readers rule out distant rooms.']
+  ];
+  const detail = 'Twelve participants tried the list first, and the other twelve tried the map first.';
+  let state = D.importText(cards.map(([title, full]) => '# ' + title + '\n' + full).join('\n'));
+  cards.forEach(([, full, priority, minimal, concise], index) => {
+    state = D.addUnit(state, {sectionId:'section-' + (index + 1), text:full, priority});
+    state = D.updateUnit(state, 'unit-' + (index + 1), {variants:[minimal, concise, '', full],
+      keepPhrase:priority === 'required' ? 'in this simulation' : ''});
+  });
+  state = D.addUnit(state, {sectionId:null, text:detail});
+  state = D.setBudget(state, D.counts(state).working - 14);
+  const app = await launch(new Map([[STORAGE, D.serialize(state)]]));
+  app.get('content-exchange').click();
+  const choices = app.document.querySelectorAll('[data-content-funding]');
+  assert.equal(choices.length, 3);
+  const stages = new Set();
+  let selectedPreview;
+  for (const choice of choices) {
+    choice.click();
+    assert.equal(choices.filter(item => item.attributes['aria-pressed'] === 'true').length, 1);
+    assert.equal(choice.attributes['aria-pressed'], 'true');
+    const reductions = app.document.querySelectorAll('[data-content-donor]')
+      .filter(input => input.value !== 'keep').map(input => input.value === 'shelf'
+        ? {id:input.dataset.contentDonor, sectionId:null} : {id:input.dataset.contentDonor, level:Number(input.value)});
+    stages.add(JSON.stringify(reductions));
+    selectedPreview = D.previewContent(state, [{id:'unit-4', sectionId:'section-1'}, ...reductions]);
+    assert.ok(selectedPreview.afterWords <= state.budget);
+    assert.ok(app.get('content-projection').textContent.includes(selectedPreview.afterWords + ' / ' + state.budget));
+    assert.equal(app.get('content-stage').disabled, false);
+  }
+  assert.equal(stages.size, 3);
+  assert.deepEqual(app.project(), state);
+  app.get('content-stage').click();
+  assert.equal(D.counts(app.project()).working, selectedPreview.afterWords);
+  assert.equal(D.unitCoverage(app.project(), 'unit-4').sectionId, 'section-1');
+  app.get('undo').click();
+  assert.deepEqual(app.project(), state);
+});

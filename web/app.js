@@ -28,6 +28,20 @@
       }
     }
   });
+  const surrogate = typeof WordShiftSurrogateBar !== 'undefined' ? WordShiftSurrogateBar.create({
+    root: $('surrogate-stage'),
+    previewRoot: $('article-preview'),
+    getState: () => state,
+    change,
+    stageExchange,
+    notify,
+    highlight,
+    openVariants: unitId => {
+      const drawer = document.querySelector('.advanced-content-drawer');
+      if (drawer) drawer.open = true;
+      canvas.select(unitId, true);
+    }
+  }) : null;
   const snapshot=()=>({state:clone(state),scope,selected:selected&&{...selected}});
   function remember(value=snapshot()) { history.push(value);if(history.length>50)history.shift(); }
   function notify(message,error=false) { $('notice-text').textContent=message;$('notice').hidden=false;$('notice').classList.toggle('warning',error); }
@@ -342,6 +356,7 @@
     const pending=D.pending(state), scoped=availableChanges(pending);if(!scoped.some(isSelected))select(scoped[0]);
     const counts=D.counts(state);renderBudget(counts);renderDocument(counts,pending);renderReview(counts,pending);renderShelf();renderActions();
     canvas.render();
+    if (surrogate) surrogate.render(counts, pending);
   }
   function confirmAction(title,message,action) {
     $('confirm-title').textContent=title;$('confirm-message').textContent=message;$('confirm-action').onclick=()=>{action();$('confirm-dialog').close();};$('confirm-dialog').showModal();
@@ -406,7 +421,7 @@
   $('review-section').onchange=()=>{scope=$('review-section').value;select(null);render();};
   for(const [id,step] of [['review-prev',-1],['review-next',1]])$(id).onclick=()=>{const pending=availableChanges(),index=pending.findIndex(isSelected),next=pending[index+step];if(next){select(next);render();focusSelected();}};
   $('accept-all').onclick=()=>change(D.acceptAll);$('reject-all').onclick=()=>change(D.rejectAll);
-  $('undo').onclick=()=>{const last=history.pop();if(!last)return;invalidate();canvas.reset();state=last.state;scope=last.scope;selected=last.selected;save();render();status('Restored the previous document state.');};
+  $('undo').onclick=()=>{const last=history.pop();if(!last)return;invalidate();canvas.reset();if (surrogate) surrogate.reset();state=last.state;scope=last.scope;selected=last.selected;save();render();status('Restored the previous document state.');};
   $('document-title').oninput=()=>change(doc=>D.updateMeta(doc,{title:$('document-title').value}),{paint:false});
   $('instructions').oninput=()=>change(doc=>D.updateMeta(doc,{instructions:$('instructions').value}),{paint:false});
   $('add-section').onclick=()=>{
@@ -444,6 +459,7 @@
       const isProject=parsed&&typeof parsed==='object'&&('version' in parsed||'sections' in parsed);
       const next=projectFile||isProject?D.validate(parsed):D.importText(text);
       canvas.reset();
+      if (surrogate) surrogate.reset();
       recovery=null;$('storage-notice').hidden=true;$('recovery').hidden=true;
       if(!change(()=>next))save();scope='all';select(null);render();$('import-dialog').close();$('import-file').value='';$('import-file-name').textContent='No file selected';notify('Imported your writing. Set the targets, then request a revision.');
     }catch(error){$('import-message').textContent=`Import failed. ${error.message}`;}
@@ -455,7 +471,7 @@
     else download(`# ${state.title}\n\n`+state.sections.map(s=>`## ${s.title}\n\n${kind==='working'?D.workingText(state,s.id):s.text}`).join('\n\n'),'wordshift-'+kind+'.md');
     $('export-dialog').close();
   });
-  $('new-document').onclick=()=>confirmAction('Start a new document?','The saved workspace on this browser will be replaced. Export a project first to keep a permanent copy. Undo is available until you refresh.',()=>{canvas.reset();recovery=null;$('storage-notice').hidden=true;$('recovery').hidden=true;if(!change(()=>D.create()))save();scope='all';select(null);render();});
+  $('new-document').onclick=()=>confirmAction('Start a new document?','The saved workspace on this browser will be replaced. Export a project first to keep a permanent copy. Undo is available until you refresh.',()=>{canvas.reset();if (surrogate) surrogate.reset();recovery=null;$('storage-notice').hidden=true;$('recovery').hidden=true;if(!change(()=>D.create()))save();scope='all';select(null);render();});
   $('notice-dismiss').onclick=()=>$('notice').hidden=true;
   $('recovery').onclick=()=>download(recovery,'wordshift-recovery.json','application/json');
   try {const saved=localStorage.getItem(STORAGE);if(saved)state=D.validate(JSON.parse(saved));}

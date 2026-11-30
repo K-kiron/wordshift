@@ -49,6 +49,18 @@ test('locked cards, required information and explicit phrases survive auto-eject
   }
 });
 
+test('moving a card between sections preserves whether it is solid', () => {
+  for (const solid of [false, true]) {
+    const state = D.updateUnit(fixture(), 'unit-1', { solid });
+    const moved = Bar.move(state, 'unit-1', 'section-2');
+    const card = moved.units.find(unit => unit.id === 'unit-1');
+    assert.equal(card.sectionId, 'section-2');
+    assert.equal(Boolean(card.solid), solid);
+    assert.equal(D.workingText(moved, 'section-1').trim(), fixed);
+    assert.equal(D.unitCoverage(moved, card.id).text, full);
+  }
+});
+
 test('a shelf drop displaces destination wording only and anchors the incoming block', () => {
   const state=fixture(), next=Bar.move(state,'unit-2','section-1');
   assert.ok(D.workingText(next,'section-1').includes(spare));

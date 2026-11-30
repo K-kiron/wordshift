@@ -4,7 +4,7 @@ const http = require('node:http');
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const crypto = require('node:crypto');
-const { ProviderError, validateConnection, publicConnection, rewrite, contentVariants, testConnection } = require('./lib/provider.cjs');
+const { ProviderError, validateConnection, publicConnection, rewrite, contentVariants, ideaSentence, sectionTitle, testConnection } = require('./lib/provider.cjs');
 
 const STATIC_FILES = new Map([
   ['/', ['web/index.html', 'text/html; charset=utf-8']],
@@ -103,6 +103,18 @@ function createServer({ rootDir = __dirname, providerTimeoutMs = 300000 } = {}) 
           const candidate = hasBody ? validateConnection(await readJson(req), connection) : connection;
           if (!candidate) throw new ProviderError('connection_required', 'Connect a model before testing.', 409);
           json(res, 200, await testConnection(candidate, options));
+          return;
+        }
+        if (req.method === 'POST' && pathname === '/api/idea-sentence') {
+          if (!connection) throw new ProviderError('connection_required', 'Connect a model before drafting an idea.', 409);
+          const activeConnection = connection;
+          json(res, 200, await ideaSentence(activeConnection, await readJson(req), options));
+          return;
+        }
+        if (req.method === 'POST' && pathname === '/api/section-title') {
+          if (!connection) throw new ProviderError('connection_required', 'Connect a model before naming a section.', 409);
+          const activeConnection = connection;
+          json(res, 200, await sectionTitle(activeConnection, await readJson(req, 96 * 1024), options));
           return;
         }
         if (req.method === 'POST' && (pathname === '/api/rewrite' || pathname === '/api/content-variants')) {

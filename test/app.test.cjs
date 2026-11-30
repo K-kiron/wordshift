@@ -28,12 +28,34 @@ class Element {
       remove: value => this.classList.toggle(value, false)
     };
   }
+  get id() { return this.attributes.id || ''; }
   // Descendant replacement can reset a scroll container during layout.
   set innerHTML(value) { this.html = value; this.children = parse(value, this); this.scrollTop = 0; }
   get innerHTML() { return this.html || ''; }
   set textContent(value) { this.children = [String(value)]; }
   get textContent() { return this.children.map(child => typeof child === 'string' ? child : child.textContent).join(''); }
   setAttribute(key, value) { this.attributes[key] = String(value); }
+  appendChild(child) { child.parentElement = this; this.children.push(child); return child; }
+  remove() {
+    if (this.parentElement) this.parentElement.children = this.parentElement.children.filter(child => child !== this);
+    this.parentElement = null;
+  }
+  contains(child) {
+    for (let node = child; node; node = node.parentElement) if (node === this) return true;
+    return false;
+  }
+  closest(selector) {
+    const options = selector.split(',').map(part => part.trim());
+    for (let node = this; node; node = node.parentElement) {
+      if (options.some(part => {
+        if (part.startsWith('#')) return node.id === part.slice(1);
+        if (part.startsWith('.')) return node.classList.contains(part.slice(1));
+        if (part.startsWith('[')) return Object.hasOwn(node.attributes, part.slice(1, -1));
+        return node.tagName === part;
+      })) return node;
+    }
+    return null;
+  }
   addEventListener(name, handler) { (this.listeners[name] ||= []).push(handler); }
   removeEventListener(name, handler) { this.listeners[name] = (this.listeners[name] || []).filter(item => item !== handler); }
   querySelectorAll(selector) {
@@ -92,6 +114,7 @@ const response = (data, ok = true) => ({ ok, status: ok ? 200 : 502, json: async
 
 async function launch(storage = new Map()) {
   const document = new Element('document');
+  const windowEvents = new Element('window');
   document.innerHTML = fs.readFileSync(path.join(__dirname, '../web/index.html'), 'utf8');
   document.body = document.querySelector('body');
   document.getElementById = id => document.querySelector(`[id="${id}"]`);
@@ -105,7 +128,9 @@ async function launch(storage = new Map()) {
     static revokeObjectURL() {}
   }
   const context = vm.createContext({
-    document, console, URL: BrowserURL, AbortController,
+    document, console, URL: BrowserURL, AbortController, innerWidth: 1200,
+    addEventListener: windowEvents.addEventListener.bind(windowEvents),
+    removeEventListener: windowEvents.removeEventListener.bind(windowEvents),
     setTimeout: (callback, delay) => { const id = ++timerId; timers.set(id, { callback, due: clock + delay }); return id; },
     clearTimeout: id => timers.delete(id),
     localStorage: { getItem: key => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, String(value)) },
@@ -153,7 +178,16 @@ async function launch(storage = new Map()) {
     for (const [id, timer] of timers) if (timer.due <= clock) { timers.delete(id); timer.callback(); }
     await flush();
   };
-  return { get, document, storage, requests, exports, context, project, importText, edit, configure, advance, respond: fn => { rewriteResponse = fn; } };
+  const dropCardInNewSection = id => {
+    const target = document.querySelector(`[data-pebble-id="${id}"]`);
+    const pointer = {pointerId: 1, button: 0};
+    assert.ok(target, `Card ${id} is visible`);
+    document.elementFromPoint = () => get('surrogate-tail');
+    get('surrogate-stage').fire('pointerdown', {...pointer, target, clientX: 20, clientY: 20});
+    windowEvents.fire('pointermove', {...pointer, clientX: 100, clientY: 30});
+    windowEvents.fire('pointerup', {...pointer, clientX: 100, clientY: 30});
+  };
+  return { get, document, storage, requests, exports, context, project, importText, edit, configure, advance, dropCardInNewSection, respond: fn => { rewriteResponse = fn; } };
 }
 
 async function populated() {
@@ -184,6 +218,90 @@ function launchBlank() {
   return launch(new Map([[STORAGE, D.serialize(D.create())]]));
 }
 
+function enterShelfIdea(app, event = {}) {
+  app.get('surrogate-stage').fire('keydown', { key: 'Enter', target: app.get('surrogate-seed-input'), ...event });
+}
+
+function interceptSectionTitles(app) {
+  const original = app.context.fetch;
+  const requests = [];
+  app.context.fetch = (url, options) => {
+    if (url !== '/api/section-title') return original(url, options);
+    return new Promise(resolve => requests.push({ ...options, reply: title => resolve(response({title})) }));
+  };
+  return requests;
+}
+
+test('dropping cards on the tail places their prose immediately and names each section independently', async () => {
+  const D = require('../web/document.js');
+  const app = await launch();
+  await app.configure();
+  const requests = interceptSectionTitles(app);
+  const before = app.project();
+  const cards = before.units.filter(unit => unit.sectionId === null);
+  const sections = cards.map(card => {
+    app.dropCardInNewSection(card.id);
+    const project = app.project();
+    const section = project.sections.at(-1);
+    assert.equal(section.title, 'New section');
+    assert.equal(D.workingText(project, section.id), card.variants[card.level]);
+    return section;
+  });
+  assert.equal(requests.length, 2);
+  for (const [index, request] of requests.entries()) {
+    assert.equal(request.method, 'POST');
+    assert.equal(request.headers['X-WordShift-Token'], 'fake-session-token');
+    assert.deepEqual(JSON.parse(request.body), {text: cards[index].variants[cards[index].level]});
+  }
+  requests[1].reply('Research Mentoring');
+  await flush();
+  requests[0].reply('Rural Toolkit Deployment');
+  await flush();
+  assert.deepEqual(app.project().sections.slice(-2).map(section => section.title), ['Rural Toolkit Deployment', 'Research Mentoring']);
+
+  app.get('undo').click();
+  assert.deepEqual(app.project().sections.filter(section => sections.some(added => added.id === section.id)).map(section => section.title), ['Rural Toolkit Deployment']);
+  app.get('undo').click();
+  assert.deepEqual(app.project(), before);
+});
+
+test('a late section title respects a manual rename and an undone section whose ID was reused', async () => {
+  const app = await launch();
+  await app.configure();
+  const requests = interceptSectionTitles(app);
+  const [first, second] = app.project().units.filter(unit => unit.sectionId === null);
+  app.dropCardInNewSection(first.id);
+  const renamed = app.project().sections.at(-1);
+  const titleField = app.document.querySelector(`[data-section-title="${renamed.id}"]`);
+  titleField.value = 'Author Title';
+  titleField.fire('input');
+  titleField.fire('change');
+  requests[0].reply('Luna Title');
+  await flush();
+  assert.equal(app.project().sections.at(-1).title, 'Author Title');
+
+  app.dropCardInNewSection(second.id);
+  const undone = app.project().sections.at(-1);
+  app.get('undo').click();
+  assert.equal(app.project().sections.some(section => section.id === undone.id), false);
+  await app.advance(0);
+  app.get('surrogate-stage').fire('click', {target: app.get('surrogate-tail')});
+  assert.equal(app.project().sections.at(-1).id, undone.id);
+  requests[1].reply('Another Luna Title');
+  await flush();
+  assert.equal(app.project().sections.at(-1).title, 'New section');
+  assert.equal(requests.length, 2, 'clicking the tail to create an empty section does not send a title request');
+});
+
+test('a tail drop keeps its provisional title when the model is disconnected', async () => {
+  const app = await launch();
+  const requests = interceptSectionTitles(app);
+  const card = app.project().units.find(unit => unit.sectionId === null);
+  app.dropCardInNewSection(card.id);
+  assert.equal(app.project().sections.at(-1).title, 'New section');
+  assert.equal(requests.length, 0);
+});
+
 test('first visit opens the grant manuscript, while a saved project takes precedence and example loading is undoable', async () => {
   const app = await launch();
   assert.equal(app.get('working-count').textContent, '228 / 180');
@@ -200,6 +318,124 @@ test('first visit opens the grant manuscript, while a saved project takes preced
   assert.equal(fresh.get('header-budget-detail').textContent, '48w over budget');
   fresh.get('undo').click();
   assert.deepEqual(fresh.project(), saved);
+});
+
+test('Add idea drafts a shelf card with wording that can be resized after placement', async () => {
+  const D = require('../web/document.js');
+  const Bar = require('../web/surrogate-bar.js');
+  const app = await previewFixture();
+  await app.configure();
+  const before = app.project();
+  const original = app.context.fetch;
+  const sentence = 'Together, the findings support a revised interpretation of the evidence.';
+  const variants = [
+    'The evidence warrants reinterpretation.',
+    'The findings support reinterpreting the evidence.',
+    'The findings together support reinterpreting the available evidence.',
+    sentence
+  ];
+  const requests = [];
+  let complete;
+  app.context.fetch = (url, options) => {
+    if (url !== '/api/idea-sentence') return original(url, options);
+    requests.push(options);
+    return new Promise(resolve => { complete = () => resolve(response({ sentence, variants })); });
+  };
+
+  app.get('surrogate-seed-input').value = 'a conclusion sentence';
+  app.get('surrogate-seed-input').focus();
+  enterShelfIdea(app, { isComposing: true });
+  assert.equal(requests.length, 0);
+  enterShelfIdea(app);
+  await flush();
+  assert.equal(app.get('surrogate-seed-input').readOnly, true);
+  enterShelfIdea(app);
+  assert.equal(requests.length, 1);
+  const [sent] = requests;
+  assert.equal(sent.method, 'POST');
+  assert.equal(sent.headers['X-WordShift-Token'], 'fake-session-token');
+  assert.deepEqual(JSON.parse(sent.body), {
+    idea: 'a conclusion sentence', title: before.title, sections: [
+      { title: 'Overview', text: 'Opening unchanged. revised insight. Closing unchanged.' },
+      { title: 'Findings', text: 'Methods unchanged. updated analysis. Results unchanged.' }
+    ]
+  });
+
+  complete();
+  await flush();
+  const after = app.project();
+  assert.deepEqual({ ...after, units: after.units.slice(0, -1) }, before);
+  assert.equal(after.units.length, before.units.length + 1);
+  const card = after.units.at(-1);
+  assert.equal(card.sectionId, null);
+  assert.equal(card.priority, 'flexible');
+  assert.equal(Boolean(card.solid), false);
+  assert.deepEqual(card.variants, variants);
+  assert.equal(app.get('surrogate-seed-input').value, '');
+  assert.equal(app.document.activeElement, app.get('surrogate-seed-input'));
+  assert.equal(app.requests.some(request => request.url === '/api/rewrite'), false);
+
+  const placed = Bar.move(after, card.id, 'new');
+  const {id: destination} = placed.sections.at(-1);
+  const shorter = Bar.resize(placed, destination, D.count(variants[0]));
+  assert.equal(D.workingText(shorter, destination), variants[0]);
+  const restored = Bar.resize(shorter, destination, D.count(sentence));
+  assert.equal(D.workingText(restored, destination), sentence);
+});
+
+test('Add idea keeps the note when the model is disconnected or generation fails', async () => {
+  const app = await launchBlank();
+  const note = 'a conclusion sentence';
+  const original = app.context.fetch;
+  let requests = 0;
+  app.context.fetch = async (url, options) => {
+    if (url !== '/api/idea-sentence') return original(url, options);
+    requests++;
+    return response({ error: { message: 'Provider unavailable' } }, false);
+  };
+
+  app.get('surrogate-seed-input').value = note;
+  enterShelfIdea(app);
+  await flush();
+  assert.equal(requests, 0);
+  assert.equal(app.project().units.length, 0);
+  assert.equal(app.get('surrogate-seed-input').value, note);
+  assert.match(app.get('notice-text').textContent + app.get('surrogate-stage').textContent, /connect a model/i);
+
+  enterShelfIdea(app, { shiftKey: true });
+  assert.equal(requests, 0);
+  assert.equal(app.project().units.at(-1).variants[3], note);
+  await app.configure();
+  app.get('surrogate-seed-input').value = 'a related recommendation';
+  enterShelfIdea(app);
+  await flush();
+  assert.equal(requests, 1);
+  assert.equal(app.project().units.length, 1);
+  assert.equal(app.get('surrogate-seed-input').value, 'a related recommendation');
+  assert.match(app.get('notice-text').textContent + app.get('surrogate-stage').textContent, /provider unavailable/i);
+});
+
+test('Add idea discards an in-flight result when the manuscript context changes', async () => {
+  const app = await populated();
+  const original = app.context.fetch;
+  let complete, signal;
+  app.context.fetch = (url, options) => {
+    if (url !== '/api/idea-sentence') return original(url, options);
+    signal = options.signal;
+    const sentence = 'This outdated sentence should never appear.';
+    const variants = ['Skip outdated wording.', '', '', sentence];
+    return new Promise(resolve => { complete = () => resolve(response({ sentence, variants })); });
+  };
+
+  app.get('surrogate-seed-input').value = 'an old conclusion';
+  enterShelfIdea(app);
+  await flush();
+  app.edit('The article now makes a different claim.');
+  assert.equal(signal.aborted, true);
+  complete();
+  await flush();
+  assert.equal(app.project().units.length, 0);
+  assert.equal(app.get('surrogate-seed-input').value, 'an old conclusion');
 });
 
 test('sentence preparation leaves original prose intact, and model rewrites can re-anchor imported cards', async () => {

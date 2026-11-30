@@ -157,6 +157,94 @@ test('detail suggestions send only the selected passage, preserve full wording a
   assert.equal(requests.length, 4);
 });
 
+test('idea drafting uses bounded manuscript context and requires a shorter complete version', async t => {
+  const requests = [];
+  const sentence = 'The results support a larger evaluation of the tool.';
+  const shorter = ['Further evaluation is warranted.', 'The tool warrants further evaluation.', 'The results support further evaluation of the tool.'];
+  let result = { sentence, variants: shorter };
+  const { api, connection } = await setup(t, {}, async (req, res) => {
+    let body = '';
+    for await (const chunk of req) body += chunk;
+    requests.push(JSON.parse(body));
+    res.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify(result) } }] }));
+  });
+  const input = {
+    idea: '  a conclusion sentence  ',
+    title: 'Tool evaluation',
+    sections: [{ title: 'Results', text: 'Context starts here. ' + 'x'.repeat(4000) + ' Final context.' }]
+  };
+  const draft = (body = input, extraHeaders) => api('/api/idea-sentence', { body, extraHeaders });
+  assert.equal((await draft()).status, 409);
+  await api('/api/connection', { method: 'PUT', body: connection });
+  assert.equal((await draft(input, { 'X-WordShift-Token': '' })).status, 403);
+  assert.equal((await draft({ ...input, idea: 'x'.repeat(401) })).status, 400);
+  assert.equal(requests.length, 0);
+
+  const response = await draft();
+  assert.equal(response.status, 200);
+  assert.deepEqual(response.data, { sentence, variants: [...shorter, sentence] });
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].model, connection.model);
+  assert.match(requests[0].messages[0].content, /do not invent findings/i);
+  const context = JSON.parse(requests[0].messages[1].content);
+  assert.equal(context.idea, 'a conclusion sentence');
+  assert.equal(context.title, input.title);
+  assert.equal(context.sections[0].title, 'Results');
+  assert.equal(context.sections[0].text.length, 3000);
+  assert.match(context.sections[0].text, /^Context starts here\..* Final context\.$/);
+
+  result = { sentence, variants: [shorter[0], `The key is ${connection.apiKey}.`, sentence] };
+  assert.deepEqual((await draft()).data, { sentence, variants: [shorter[0], '', '', sentence] });
+
+  for (const invalid of [
+    { sentence: 'a conclusion sentence', variants: shorter },
+    { sentence: 'First sentence. Another sentence.', variants: shorter },
+    { sentence: `The key is ${connection.apiKey}.`, variants: shorter },
+    { sentence, variants: ['', 'First sentence. Another sentence.', sentence] }
+  ]) {
+    result = invalid;
+    const failure = await draft();
+    assert.equal(failure.status, 502);
+    assert.equal(failure.data.error.code, 'provider_invalid_output');
+    assert.equal(JSON.stringify(failure.data).includes(connection.apiKey), false);
+  }
+});
+
+test('section naming sends only the dropped passage and validates the generated title', async t => {
+  const calls = [];
+  let result = { title: ' Rural MRI Triage ' };
+  const { api, connection } = await setup(t, {}, async (req, res) => {
+    let body = '';
+    for await (const chunk of req) body += chunk;
+    calls.push({ authorization: req.headers.authorization, payload: JSON.parse(body) });
+    res.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify(result) } }] }));
+  });
+  const text = 'The tool may improve rural MRI triage.';
+  const nameSection = (body = { text }, extraHeaders) => api('/api/section-title', { body, extraHeaders });
+  assert.equal((await nameSection()).status, 409);
+  await api('/api/connection', { method: 'PUT', body: connection });
+  assert.equal((await nameSection({ text }, { 'X-WordShift-Token': '' })).status, 403);
+  assert.equal((await nameSection({ text: ' ' })).status, 400);
+  assert.equal((await nameSection({ text: 'x'.repeat(12001) })).status, 400);
+  assert.equal(calls.length, 0);
+
+  const named = await nameSection({ text: ` ${text} `, manuscript: 'Unrelated document text.' });
+  assert.equal(named.status, 200);
+  assert.deepEqual(named.data, { title: 'Rural MRI Triage' });
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].authorization, `Bearer ${connection.apiKey}`);
+  assert.equal(calls[0].payload.model, connection.model);
+  assert.deepEqual(JSON.parse(calls[0].payload.messages[1].content), { text });
+
+  for (const title of ['First line\nSecond line', 'One two three four five six seven eight nine', 'x'.repeat(73), connection.apiKey]) {
+    result = { title };
+    const failed = await nameSection();
+    assert.equal(failed.status, 502);
+    assert.equal(failed.data.error.code, 'provider_invalid_output');
+    assert.equal(JSON.stringify(failed.data).includes(connection.apiKey), false);
+  }
+});
+
 test('rewrites preserve packed passages in order and enforce omissions at each destination', async t => {
   const kept = ['East plot', 'west plot'];
   const constraints = { keep: kept, omit: ['soil sample'] };

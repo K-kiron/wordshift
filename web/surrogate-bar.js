@@ -119,17 +119,16 @@
     let next = state;
     const forming = destination === 'new';
     if (forming) {
-      const grant = state.title === global.WordShiftManuscriptDemo?.title;
-      const title = grant && !state.sections.some(s => /impact/i.test(s.title)) ? 'Broader Impact' : 'New section';
-      next = D.addSection(next, title);
+      next = D.addSection(next);
       destination = next.sections.at(-1).id;
     }
     const section = next.sections.find(s => s.id === destination);
     if (!section || section.locked) throw new Error('Choose an unlocked destination section.');
     const capacity = words(D.workingText(next,destination));
     next = directEdit(next, [{id, sectionId:destination}]);
+    if (from !== null && !forming) return next;
     next = D.updateUnit(next, id, {solid:true});
-    if (from !== null || forming || !capacity) return next;
+    if (forming || !capacity) return next;
     // Fit the incoming core and its neighbors together, including the incoming
     // card's shorter valid levels, before displacing a single resident idea.
     let metrics = measure(next, section);
@@ -149,11 +148,11 @@
   }
 
   function create({root, previewRoot, getState, change, startGesture, endGesture, cancelGesture,
-      getRevision, notify, highlight, openVariants}) {
+      getRevision, notify, highlight, openVariants, isConnected, draftIdea, requestSectionTitle}) {
     if (!root) return null;
     document.body.classList.add('surrogate-enabled');
     let pointer = null, hovered = null, touched = new Set(), latest = null, suppressClick = false;
-    let removeListeners = null, hint = null, targetNode = null;
+    let removeListeners = null, hint = null, targetNode = null, ideaRequest = null;
     const lookup = id => getState().units.find(u => u.id === id);
     const box = id => root.querySelector('[id="' + id + '"]');
     const guide = name => document.getElementById('guide-'+name)?.classList.add('is-done');
@@ -181,7 +180,9 @@
       const shelves = state.units.filter(u => u.sectionId === null && present(u,coverage[u.id]));
       const activeFocus = root.contains?.(document.activeElement) ? document.activeElement.dataset : null;
       const previousScroll = root.querySelector('.surrogate-chart-scroll')?.scrollLeft || 0;
-      const capturedSeed = box('surrogate-seed-input')?.value || '';
+      const previousSeed = box('surrogate-seed-input');
+      const capturedSeed = previousSeed?.value || '';
+      const seedFocused = previousSeed && document.activeElement === previousSeed;
       latest = {coverage,info,scale};
       const tank = (s,i) => {
         const m = info[i];
@@ -204,7 +205,7 @@
       root.innerHTML = `<div class="surrogate-shelf" id="surrogate-shelf" data-surrogate-shelf="true">
         <div class="surrogate-shelf-head"><span class="surrogate-shelf-label">Squeezed-out &amp; scratchpad shelf</span><span class="surrogate-shelf-empty">Drag an idea into the manuscript</span></div>
         ${shelves.map(u=>pebble(u,coverage)).join('')}
-        <span class="surrogate-seed-form"><input type="text" id="surrogate-seed-input" class="surrogate-seed-input" maxlength="400" aria-label="New shelf idea" placeholder="+ Add idea · Enter"></span></div>
+        <span class="surrogate-seed-form"><input type="text" id="surrogate-seed-input" class="surrogate-seed-input" maxlength="400" aria-label="New shelf idea" title="Enter drafts a sentence with your model. Shift+Enter adds your wording as written." placeholder="+ Add idea · Enter"></span></div>
         <div class="surrogate-chart ${counts.working > state.budget ? 'is-over' : ''}"><div class="surrogate-toolbar"><span class="surrogate-section-label">Solid-fluid stacked bar</span>
         <span class="surrogate-legend"><span class="surrogate-legend-item"><i class="swatch-pebble"></i>Soft pebble</span><span class="surrogate-legend-item"><i class="swatch-solid"></i>Solid core</span></span></div>
         <div class="surrogate-chart-scroll surrogate-scroll"><div class="surrogate-track-wrap">
@@ -231,7 +232,11 @@
       });
       [...root.querySelectorAll('.surrogate-ruler span')].forEach((node,i) => {node.style.left=ticks[i]/scale*100+'%';});
       const seed = box('surrogate-seed-input');
-      if (seed) seed.value = capturedSeed;
+      if (seed) {
+        seed.value = capturedSeed;
+        syncIdeaInput();
+        if (seedFocused) seed.focus({preventScroll:true});
+      }
       if (activeFocus?.surrogateDivider) root.querySelector('[data-surrogate-divider="'+activeFocus.surrogateDivider+'"]')?.focus({preventScroll:true});
       if (activeFocus?.pebbleId) root.querySelector('[data-pebble-id="'+activeFocus.pebbleId+'"]')?.focus({preventScroll:true});
       brush(hovered);
@@ -272,10 +277,9 @@
       for (const name of ['pointerout','focusout']) node.addEventListener(name,e=>fromEvent(e,false));
     }
 
-    function addWording(state, sectionId, text, solid) {
+    function addWording(state, sectionId, text, solid, variants = global.WordShiftPassages?.variants(text)) {
       const next = D.addUnit(state, {sectionId, text});
       const id = next.units.find(u => !state.units.some(old => old.id === u.id)).id;
-      const variants = global.WordShiftPassages?.variants(text);
       return D.updateUnit(next,id,{solid,...(variants ? {variants} : {})});
     }
 
@@ -283,6 +287,47 @@
       const succeeded = change(operation);
       if (succeeded && message) notify(message);
       return succeeded;
+    }
+
+    function syncIdeaInput() {
+      const field = box('surrogate-seed-input');
+      field.readOnly = Boolean(ideaRequest);
+      field.setAttribute('aria-busy', String(field.readOnly));
+    }
+
+    function addIdea(text, message, variants) {
+      if (perform(state=>addWording(state,null,text,false,variants), message)) box('surrogate-seed-input').value = '';
+    }
+
+    async function generateIdea(idea) {
+      if (!isConnected()) {
+        notify('Connect a model to draft a sentence, or press Shift+Enter to add your wording as written.', true);
+        return;
+      }
+      const controller = new AbortController();
+      ideaRequest = controller;
+      syncIdeaInput();
+      notify('Drafting a sentence for the shelf…');
+      let variants;
+      try {
+        variants = await draftIdea(idea, controller.signal);
+      } catch (error) {
+        if (!controller.signal.aborted) notify(error.message, true);
+      } finally {
+        if (ideaRequest === controller) {
+          ideaRequest = null;
+          syncIdeaInput();
+        }
+      }
+      if (variants && !controller.signal.aborted) addIdea(variants[3], 'Added a drafted sentence to the shelf.', variants);
+    }
+
+    function cancelIdea() {
+      if (!ideaRequest) return;
+      ideaRequest.abort();
+      ideaRequest = null;
+      syncIdeaInput();
+      notify('Idea draft cancelled. Press Enter to try again.');
     }
 
     function cycle(id, toggle) {
@@ -337,13 +382,14 @@
         openVariants?.(focusedCard.dataset.pebbleId);
         return;
       }
-      if (e.target.id === 'surrogate-seed-input' && e.key === 'Enter') {
+      if (e.target.id === 'surrogate-seed-input' && e.key === 'Enter' && !e.isComposing) {
         e.preventDefault();
         const text = e.target.value.trim();
-        if (text && perform(s=>addWording(s,null,text,false),'Added an idea to the shelf.')) {
-          const field = box('surrogate-seed-input');
-          if (field) { field.value=''; field.focus(); }
+        if (text && !ideaRequest) {
+          if (e.shiftKey) addIdea(text, 'Added your wording to the shelf.');
+          else generateIdea(text);
         }
+        return;
       }
       const divider = e.target.closest?.('[data-surrogate-divider]');
       if (divider && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
@@ -457,7 +503,10 @@
           document.body.classList.add('surrogate-dragging');
           p.capture = p.source === 'bar' ? root : previewRoot;
           p.capture.setPointerCapture?.(p.pointerId);
-          if (p.kind === 'divider') startGesture();
+          if (p.kind === 'divider') {
+            p.base = getState();
+            startGesture();
+          }
         }
         e.preventDefault();
         if (p.kind === 'divider') {
@@ -529,14 +578,18 @@
         if ((p.source === 'article' && dy <= -28 && !dest) || (dest && dest.id && dest.id === p.unit.sectionId)) {
           if (perform(s=>D.updateUnit(s,p.unit.id,{solid:true}),'Anchored this passage as a solid core.')) guide('inspect');
         } else if (dest && p.unit.sectionId !== dest.id) {
+          let message = 'Anchored the block in its destination.';
+          if (dest.id === null) message = 'Moved the block to the shelf.';
+          else if (p.unit.sectionId !== null && dest.id !== 'new') message = 'Moved the block to its destination.';
           let departing=[];
           if (perform(s=>{
             const next=move(s,p.unit.id,dest.id);
             departing=departingChips(s,next);
             return next;
-          },dest.id === null ? 'Moved the block to the shelf.' : 'Anchored the block in its destination.')) {
+          },message)) {
             animateArrivals(departing);
             guide('move');
+            if (dest.id === 'new') requestSectionTitle?.(getState().sections.at(-1).id);
           }
         }
       };
@@ -599,11 +652,12 @@
 
     function reset() {
       clearPointer();
+      cancelIdea();
       touched.clear();
       hovered=null;
       for (const name of ['squeeze','move','inspect']) document.getElementById('guide-'+name)?.classList.remove('is-done');
     }
-    return {render,reset};
+    return {render,reset,cancelIdea};
   }
 
   const api={create,measure,resize,move};

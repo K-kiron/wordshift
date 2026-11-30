@@ -1,700 +1,598 @@
 (function (global) {
   'use strict';
 
+  const D = global.WordShiftDocument || (typeof require === 'function' && require('./document.js'));
   const escape = value => String(value).replace(/[&<>"']/g, ch => ({
     '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
   })[ch]);
-
-  const shortLabel = text => {
-    const clean = String(text || '').replace(/\s+/g, ' ').trim();
-    const words = clean.split(' ').filter(Boolean);
-    return words.length <= 5 ? clean : words.slice(0, 5).join(' ') + '…';
+  const rank = unit => unit.priority === 'optional' ? 0 : unit.priority === 'flexible' ? 1 : 2;
+  const exact = unit => unit.locked;
+  const core = unit => exact(unit) || unit.solid || unit.priority === 'required';
+  const mayPop = unit => !core(unit) && !unit.keepPhrase;
+  const words = text => D.count(text);
+  const summarize = text => {
+    const parts = text.trim().split(/\s+/);
+    return parts.length <= 6 ? parts.join(' ') : parts.slice(0, 6).join(' ') + '…';
   };
+  const label = (unit, passage) => unit.label || summarize(passage || unit.variants[3]);
+  const present = (unit, range) => unit.sectionId === null ? range?.status === 'inventory' : range?.status === 'present';
 
-  // Offline heuristic tiers so newly captured clauses or notes immediately support liquid compression
-  function buildLocalVariants(fullText, keepPhrase = '') {
-    const full = fullText.trim();
-    const clauseTrim = full
-      .replace(/^(?:Furthermore|Moreover|In addition|Specifically|Notably|Importantly|However|Although[^,]+),\s*/i, '')
-      .replace(/\s*\([^)]*\)/g, '')
-      .trim();
-    const words = (clauseTrim || full).split(/\s+/);
-    const detailed = clauseTrim && clauseTrim !== full && clauseTrim.includes(keepPhrase) ? clauseTrim : '';
-    let concise = '';
-    if (words.length > 8) {
-      const candidate = words.slice(0, Math.max(6, Math.ceil(words.length * 0.68))).join(' ').replace(/[,;:]?$/, '.');
-      if (!keepPhrase || candidate.includes(keepPhrase)) concise = candidate;
-    }
-    let minimal = '';
-    if (words.length > 5) {
-      const candidate = words.slice(0, Math.max(4, Math.ceil(words.length * 0.45))).join(' ').replace(/[,;:]?$/, '.');
-      if (!keepPhrase || candidate.includes(keepPhrase)) minimal = candidate;
-    }
-    return [minimal, concise, detailed, full];
-  }
-
-  function buildAcademicDemoState(D) {
-    const raw = [
-      '# 1. Clinical Problem',
-      'Rural stroke clinics wait up to nine hours for neuroradiology reads across 42 regional hospitals. Delayed triage increases preventable disability during acute transfers. Early tele-consult pilots struggled with inconsistent rural bandwidth.',
-      '',
-      '# 2. Edge Triage Method',
-      'Our quantized vision-language model processes non-contrast CT scans locally on clinic workstations in 1.8 seconds. Uncertainty-calibrated routing escalates borderline cases directly to on-call specialists without uploading raw patient volumes.',
-      '',
-      '# 3. Preliminary Results',
-      'Across 1,240 retrospective clinical scans, sensitivity reached 96.4% while cutting false-positive pages by 31%. Inference memory stayed under 3.2 GB on commodity hardware.'
-    ].join('\n');
-
-    let state = D.importText(raw);
-    state = D.updateMeta(state, {
-      title: 'NSF Career Summary — Rural Stroke Triage',
-      instructions: 'Strict 145-word portal limit. Preserve exact clinical metrics and sample sizes.'
+  function wordOptions(unit, range) {
+    return unit.variants.flatMap((text, level) => {
+      if (level === unit.level) text = range.text;
+      if (!text?.trim() || (unit.keepPhrase && !text.includes(unit.keepPhrase))) return [];
+      return [{level, words:words(text)}];
     });
-
-    const presets = [
-      {
-        sectionId: 'section-1',
-        priority: 'required',
-        keepPhrase: '42 regional hospitals',
-        variants: [
-          'Rural clinics wait hours across 42 regional hospitals.',
-          'Rural stroke clinics wait nine hours across 42 regional hospitals.',
-          'Rural stroke clinics wait up to nine hours for reads across 42 regional hospitals.',
-          'Rural stroke clinics wait up to nine hours for neuroradiology reads across 42 regional hospitals.'
-        ]
-      },
-      {
-        sectionId: 'section-1',
-        priority: 'optional',
-        keepPhrase: '',
-        variants: [
-          'Past tele-pilots hit bandwidth limits.',
-          'Early tele-consult pilots hit rural bandwidth limits.',
-          '',
-          'Early tele-consult pilots struggled with inconsistent rural bandwidth.'
-        ]
-      },
-      {
-        sectionId: 'section-2',
-        priority: 'flexible',
-        keepPhrase: '1.8 seconds',
-        variants: [
-          'Local quantized CT triage runs in 1.8 seconds.',
-          'Our quantized model screens CT scans locally in 1.8 seconds.',
-          '',
-          'Our quantized vision-language model processes non-contrast CT scans locally on clinic workstations in 1.8 seconds.'
-        ]
-      },
-      {
-        sectionId: 'section-2',
-        priority: 'optional',
-        keepPhrase: '',
-        variants: [
-          'Uncertain cases route to specialists privately.',
-          'Uncertainty routing escalates borderline scans without raw uploads.',
-          '',
-          'Uncertainty-calibrated routing escalates borderline cases directly to on-call specialists without uploading raw patient volumes.'
-        ]
-      },
-      {
-        sectionId: 'section-3',
-        priority: 'required',
-        keepPhrase: '1,240',
-        variants: [
-          'On 1,240 scans, sensitivity hit 96.4% (−31% false pages).',
-          'Across 1,240 scans, sensitivity reached 96.4% with 31% fewer false pages.',
-          '',
-          'Across 1,240 retrospective clinical scans, sensitivity reached 96.4% while cutting false-positive pages by 31%.'
-        ]
-      },
-      {
-        sectionId: 'section-3',
-        priority: 'flexible',
-        keepPhrase: '3.2 GB',
-        variants: [
-          'Memory stayed under 3.2 GB.',
-          'Inference memory stayed under 3.2 GB.',
-          '',
-          'Inference memory stayed under 3.2 GB on commodity hardware.'
-        ]
-      }
-    ];
-
-    for (const item of presets) {
-      state = D.addUnit(state, { sectionId: item.sectionId, text: item.variants[3], priority: item.priority });
-      const created = state.units.at(-1);
-      state = D.updateUnit(state, created.id, { variants: item.variants, keepPhrase: item.keepPhrase });
-    }
-
-    // Add two Shelf pebbles ready for Archimedes drag-in or forming Section 4 (Broader Impact)
-    const shelfSeeds = [
-      {
-        priority: 'flexible',
-        variants: [
-          'Open-source weights train 18 rural fellows.',
-          'Open-source triage weights and curriculum will train 18 rural clinical fellows.',
-          '',
-          'We will release open-source triage benchmarks and train 18 rural clinical fellows across partner colleges.'
-        ]
-      },
-      {
-        priority: 'optional',
-        variants: [
-          'Annual workshops audit subgroup fairness.',
-          'Annual community workshops audit rural age and scanner fairness.',
-          '',
-          'Annual community workshops with regional hospital boards will audit scanner-vendor and demographic fairness.'
-        ]
-      }
-    ];
-    for (const seed of shelfSeeds) {
-      state = D.addUnit(state, { sectionId: null, text: seed.variants[3], priority: seed.priority });
-      const created = state.units.at(-1);
-      state = D.updateUnit(state, created.id, { variants: seed.variants });
-    }
-
-    state = D.setBudget(state, 145);
-    return state;
   }
 
-  function create({ root, previewRoot, getState, change, stageExchange, notify, highlight, openVariants }) {
+  function measure(state, section, coverage = D.unitCoverages(state), counts = D.counts(state)) {
+    const cards = state.units.filter(unit => unit.sectionId === section.id && present(unit, coverage[unit.id]))
+      .map(unit => {
+        const range = coverage[unit.id];
+        const current = words(range.text);
+        const options = section.locked || exact(unit) ? [{level:unit.level, words:current}] : wordOptions(unit, range);
+        const minimum = Math.min(current, ...options.filter(o => o.level <= unit.level).map(o => o.words));
+        return {unit, current, minimum, options, start:range.start};
+      }).sort((a,b) => a.start - b.start);
+    const working = counts.sections[section.id].working;
+    const uncaptured = Math.max(0, working - cards.reduce((sum, card) => sum + card.current, 0));
+    const compact = uncaptured + cards.reduce((sum, card) => sum + card.minimum, 0);
+    let floor = section.locked ? working : uncaptured + cards.reduce((sum, card) => sum + (mayPop(card.unit) ? 0 : card.minimum), 0);
+    const keepLast = cards.length > 0 && floor === 0 && counts.working === working;
+    if (keepLast) floor = Math.min(...cards.map(c => c.minimum));
+    return {cards, working, uncaptured, compact, floor, keepLast, fluid: Math.max(0, working - compact)};
+  }
+
+  // Temporary overage is visible on the ruler. The author's allocation and model rewrite mode stay independent.
+  function directEdit(state, ops) {
+    if (!ops.length) return state;
+    const next = D.applyContent({...state, mode:'free'}, ops);
+    return {...next, mode:state.mode};
+  }
+
+  // Select one saved wording per card. Never issue two operations against the same anchor.
+  function planResize(metrics, desired, {fit = false, ejectAt = 4} = {}) {
+    const shrinking = desired < metrics.working;
+    const ordered = metrics.cards.filter(c => !exact(c.unit))
+      .sort((a,b) => (shrinking ? rank(a.unit) - rank(b.unit) : rank(b.unit) - rank(a.unit)) || a.start - b.start);
+    let total = metrics.working;
+    const changes = new Map();
+    const selected = new Map(ordered.map(c => [c.unit.id, {level:c.unit.level, words:c.current}]));
+    // Take a single detail step at a time across the section so all eligible cards
+    // can shed framing before any idea is ejected.
+    for (let step = 0; step < 3; step++) {
+      for (const card of ordered) {
+        const from = selected.get(card.unit.id);
+        const choices = card.options.filter(o => shrinking ? o.level < from.level && o.words < from.words : o.level > from.level && o.words > from.words);
+        const next = shrinking ? choices.at(-1) : choices[0];
+        if (!next) continue;
+        const proposed = total + next.words - from.words;
+        const closer = Math.abs(proposed - desired) < Math.abs(total - desired);
+        if (fit ? (shrinking ? total <= desired : proposed > desired) : !closer) continue;
+        total = proposed;
+        changes.set(card.unit.id, {id:card.unit.id, level:next.level});
+        selected.set(card.unit.id, next);
+      }
+    }
+    if (shrinking) {
+      const min = metrics.working - ordered.reduce((n,c) => n + c.current - c.minimum, 0);
+      let remaining = metrics.cards.length;
+      if (desired < min - ejectAt) {
+        for (const card of ordered) {
+          if (total <= desired || !mayPop(card.unit) || (metrics.keepLast && remaining === 1)) continue;
+          const chosen = selected.get(card.unit.id);
+          total -= chosen.words;
+          changes.set(card.unit.id, {id:card.unit.id, sectionId:null, level:chosen.level});
+          remaining--;
+        }
+      }
+    }
+    return [...changes.values()];
+  }
+
+  function resize(state, sectionId, desired, metrics) {
+    const section = state.sections.find(s => s.id === sectionId);
+    if (!section || section.locked) return state;
+    return directEdit(state, planResize(metrics || measure(state, section), desired));
+  }
+
+  function move(state, id, destination) {
+    const unit = state.units.find(u => u.id === id);
+    if (!unit || unit.locked) throw new Error('Unlock the card before moving it.');
+    const from = unit.sectionId;
+    if (destination === from) return state;
+    if (destination === null) {
+      const shelved = D.applyContent(state, [{id, sectionId:null}]);
+      return unit.solid ? D.updateUnit(shelved,id,{solid:false}) : shelved;
+    }
+    let next = state;
+    const forming = destination === 'new';
+    if (forming) {
+      const grant = state.title === global.WordShiftManuscriptDemo?.title;
+      const title = grant && !state.sections.some(s => /impact/i.test(s.title)) ? 'Broader Impact' : 'New section';
+      next = D.addSection(next, title);
+      destination = next.sections.at(-1).id;
+    }
+    const section = next.sections.find(s => s.id === destination);
+    if (!section || section.locked) throw new Error('Choose an unlocked destination section.');
+    const capacity = words(D.workingText(next,destination));
+    next = directEdit(next, [{id, sectionId:destination}]);
+    next = D.updateUnit(next, id, {solid:true});
+    if (from !== null || forming || !capacity) return next;
+    // Fit the incoming core and its neighbors together, including the incoming
+    // card's shorter valid levels, before displacing a single resident idea.
+    let metrics = measure(next, section);
+    let compact = metrics.compact;
+    const displaced = [];
+    for (const card of metrics.cards.filter(c=>mayPop(c.unit)).sort((a,b)=>rank(a.unit)-rank(b.unit))) {
+      if (compact <= capacity) break;
+      displaced.push({id:card.unit.id, sectionId:null});
+      compact -= card.minimum;
+    }
+    next = directEdit(next,displaced);
+    if (displaced.length) metrics = measure(next,section);
+    next = directEdit(next,planResize(metrics,capacity,{fit:true}));
+    metrics = measure(next,section);
+    if (metrics.working < capacity) next = directEdit(next,planResize(metrics,capacity,{fit:true}));
+    return next;
+  }
+
+  function create({root, previewRoot, getState, change, startGesture, endGesture, cancelGesture,
+      getRevision, notify, highlight, openVariants}) {
     if (!root) return null;
-    const D = global.WordShiftDocument;
-    if (document.body && document.body.classList) document.body.classList.add('surrogate-enabled');
+    document.body.classList.add('surrogate-enabled');
+    let pointer = null, hovered = null, touched = new Set(), latest = null, suppressClick = false;
+    let removeListeners = null, hint = null, targetNode = null;
+    const lookup = id => getState().units.find(u => u.id === id);
+    const box = id => root.querySelector('[id="' + id + '"]');
+    const guide = name => document.getElementById('guide-'+name)?.classList.add('is-done');
 
-    let dragPebbleId = null;
-    let recentlyPopped = new Set();
-    let floorHitSection = null;
-    let hoveredShelfUnitId = null;
-    let pullGesture = null;
-
-    function unitWords(unit, coverage) {
-      const found = coverage[unit.id];
-      const text = found && (found.status === 'present' || found.status === 'inventory')
-        ? found.text
-        : (unit.variants[unit.level] || unit.variants[3]);
-      return D.count(text || '');
+    function pebble(unit, coverage) {
+      const range = coverage[unit.id];
+      const text = range.text || unit.variants[unit.level];
+      const solid = core(unit);
+      const cls = solid ? 'pebble-solid' : unit.priority === 'optional' ? 'pebble-optional' : 'pebble-flexible';
+      const icon = exact(unit) ? '▣' : solid ? '◆' : '⠿';
+      const title = (exact(unit) ? 'Wording locked' : solid ? 'Solid core' : 'Soft pebble') + ' · ' + text + '\nF2: inspect wording and move this card.';
+      return `<button type="button" class="surrogate-pebble ${cls} ${touched.has(unit.id) ? 'pebble-popped' : ''}" data-pebble-id="${unit.id}" aria-keyshortcuts="F2" title="${escape(title)}"><span aria-hidden="true">${icon}</span><span class="pebble-label">${escape(label(unit,text))}</span><span class="pebble-words">${words(text)}w</span></button>`;
     }
 
-    function minUnitWords(unit) {
-      for (let lvl = 0; lvl <= 3; lvl++) {
-        const v = unit.variants[lvl];
-        if (v && v.trim() && (!unit.keepPhrase || v.includes(unit.keepPhrase))) return D.count(v);
-      }
-      return D.count(unit.variants[unit.level] || unit.variants[3]);
-    }
-
-    function sectionMetrics(state, section, counts, coverage) {
-      const units = state.units.filter(u => u.sectionId === section.id && coverage[u.id]?.status === 'present');
-      const solidUnits = units.filter(u => u.locked || u.priority === 'required');
-      const solidFloor = solidUnits.reduce((sum, u) => sum + (u.locked ? unitWords(u, coverage) : minUnitWords(u)), 0);
-      const working = counts.sections[section.id]?.working || 0;
-      const fluidWords = Math.max(0, working - solidFloor);
-      return { units, solidFloor, working, fluidWords };
-    }
-
-    // Drain stylistic variants first, then pop optional/flexible pebbles upward onto the shelf
-    function compressSectionToTarget(baseState, sectionId, desiredTarget) {
-      let next = baseState;
-      const coverage = D.unitCoverages(next);
-      const counts = D.counts(next);
-      const section = next.sections.find(s => s.id === sectionId);
-      if (!section || section.locked) return { state: next, popped: [], hitFloor: false };
-
-      const { units, solidFloor } = sectionMetrics(next, section, counts, coverage);
-      const clampedTarget = Math.max(solidFloor, desiredTarget);
-      const hitFloor = desiredTarget < solidFloor;
-
-      const ops = [];
-      const popped = [];
-      let projectedWords = counts.sections[sectionId].working;
-
-      // Sort softest first: optional -> flexible -> required (never pop required/locked)
-      const rank = p => p === 'optional' ? 0 : p === 'flexible' ? 1 : 2;
-      const mutable = units.filter(u => !u.locked).sort((a, b) => rank(a.priority) - rank(b.priority));
-
-      // Phase 1: Drain liquid detail levels (Full -> Minimal)
-      for (const u of mutable) {
-        if (projectedWords <= clampedTarget) break;
-        const currentW = unitWords(u, coverage);
-        for (let lvl = u.level - 1; lvl >= 0; lvl--) {
-          const v = u.variants[lvl];
-          if (!v || !v.trim() || (u.keepPhrase && !v.includes(u.keepPhrase))) continue;
-          const nextW = D.count(v);
-          if (nextW < currentW) {
-            ops.push({ id: u.id, level: lvl });
-            projectedWords -= (currentW - nextW);
-            if (projectedWords <= clampedTarget) break;
-          }
-        }
-      }
-
-      // Phase 2: Squeeze buoyant pebbles upward onto the Shelf if still above target
-      if (projectedWords > clampedTarget) {
-        for (const u of mutable) {
-          if (projectedWords <= clampedTarget) break;
-          if (u.priority === 'required') continue;
-          const existingIdx = ops.findIndex(o => o.id === u.id);
-          if (existingIdx >= 0) ops.splice(existingIdx, 1);
-          ops.push({ id: u.id, sectionId: null });
-          popped.push(u.id);
-          projectedWords -= unitWords(u, coverage);
-        }
-      }
-
-      if (ops.length) {
-        try { next = D.applyContent(next, ops); } catch { /* Keep allocation update even if prose anchors need manual sync */ }
-      }
-      return { state: next, popped, hitFloor, clampedTarget };
-    }
-
-    // Archimedes displacement when dropping a pebble into a section tank
-    function dropPebbleIntoSection(unitId, destSectionId) {
-      const state = getState();
-      const unit = state.units.find(u => u.id === unitId);
-      if (!unit || unit.locked) return;
-      if (unit.sectionId === destSectionId) return;
-
-      const primary = { id: unit.id, sectionId: destSectionId, level: unit.level };
-      const popped = [];
-
-      // Try direct placement first
-      try {
-        const direct = D.previewContent(state, [primary]);
-        if (direct.canApply) {
-          stageExchange(D.applyContent(state, [primary]));
-          notify(`Anchored pebble in ${state.sections.find(s => s.id === destSectionId)?.title}.`);
-          return;
-        }
-        // Automatic Archimedes displacement using WordShiftExchangePlans
-        const coverage = D.unitCoverages(state);
-        const donors = state.units
-          .filter(u => u.id !== unit.id && u.sectionId && !u.locked &&
-            !state.sections.find(s => s.id === u.sectionId)?.locked && coverage[u.id]?.status === 'present')
-          .map(u => {
-            const cur = unitWords(u, coverage);
-            const choices = [];
-            for (let lvl = 0; lvl < u.level; lvl++) {
-              const v = u.variants[lvl];
-              if (v && v.trim() && (!u.keepPhrase || v.includes(u.keepPhrase)) && D.count(v) < cur) {
-                choices.push({ value: String(lvl), label: String(lvl), text: v, delta: D.count(v) - cur });
-              }
-            }
-            if (u.priority !== 'required') {
-              choices.push({ value: 'shelf', label: 'Shelf', text: '', delta: -cur });
-            }
-            return { unit: u, choices };
-          })
-          .filter(d => d.choices.length);
-
-        const plans = global.WordShiftExchangePlans.suggest(direct, donors, selected =>
-          D.previewContent(state, [primary, ...selected.map(c => c.value === 'shelf' ? { id: c.id, sectionId: null } : { id: c.id, level: Number(c.value) })])
-        );
-
-        if (plans.length) {
-          const chosen = plans[0];
-          const ops = [primary, ...chosen.selected.map(c => {
-            if (c.value === 'shelf') { popped.push(c.id); return { id: c.id, sectionId: null }; }
-            return { id: c.id, level: Number(c.value) };
-          })];
-          const applied = D.applyContent(state, ops);
-          popped.forEach(id => recentlyPopped.add(id));
-          stageExchange(applied);
-          notify(popped.length
-            ? `Archimedes displacement: anchored pebble and popped ${popped.length} softer pebble to the shelf.`
-            : `Archimedes displacement: drained stylistic liquid (−${chosen.saved}w) to fit pebble within budget.`);
-          return;
-        }
-
-        // Fallback: switch to Free growth or expand budget slightly so direct manipulation never dead-ends
-        const grown = D.applyContent(D.setMode(state, 'free'), [primary]);
-        stageExchange(grown);
-        notify('Anchored pebble and expanded total budget (all existing cores were solid).');
-      } catch (error) {
-        notify(error.message, true);
-      }
-    }
-
-    function formMissingSectionWithPebble(unitId) {
-      const state = getState();
-      const defaultTitle = state.sections.some(s => /impact/i.test(s.title)) ? 'Conclusion' : '4. Broader Impact';
-      try {
-        let next = D.addSection(state, defaultTitle);
-        const created = next.sections.at(-1);
-        if (unitId) {
-          const unit = next.units.find(u => u.id === unitId);
-          if (unit && !unit.locked) {
-            const need = D.count(unit.variants[unit.level] || unit.variants[3]);
-            if (next.mode === 'free' || created.target < need) {
-              try { next = D.allocate(next, created.id, Math.min(next.budget || need, Math.max(created.target, need))); } catch {}
-            }
-            try {
-              next = D.applyContent(D.setMode(next, 'free'), [{ id: unit.id, sectionId: created.id, level: unit.level }]);
-              if (state.mode === 'fixed') next = D.setMode(next, 'fixed');
-            } catch {}
-          }
-        }
-        stageExchange(next);
-        notify(`Formed new section "${defaultTitle}".`);
-      } catch (error) {
-        notify(error.message, true);
-      }
-    }
-
-    function cyclePebbleState(unit, event) {
-      if (event.shiftKey) {
-        const order = ['optional', 'flexible', 'required'];
-        const nextPriority = order[(order.indexOf(unit.priority) + 1) % order.length];
-        change(s => D.updateUnit(s, unit.id, { priority: nextPriority }));
-        notify(`Pebble state → ${nextPriority === 'required' ? 'Solid Core (Must keep)' : nextPriority}.`);
-        return;
-      }
-      // Click cycles available compression tiers (Full -> Minimal -> Full)
-      for (let step = 1; step <= 4; step++) {
-        const lvl = (unit.level + 3 - (step - 1)) % 4;
-        if (lvl === unit.level) continue;
-        const v = unit.variants[lvl];
-        if (v && v.trim() && (!unit.keepPhrase || v.includes(unit.keepPhrase))) {
-          try {
-            const next = D.applyContent(D.setMode(getState(), 'free'), [{ id: unit.id, level: lvl }]);
-            const restoredMode = getState().mode === 'fixed' ? D.setMode(next, 'fixed') : next;
-            stageExchange(restoredMode);
-            return;
-          } catch {}
-        }
-      }
-      if (openVariants) openVariants(unit.id);
-    }
-
-    function renderGhostCallout() {
-      if (!previewRoot) return;
-      for (const old of previewRoot.querySelectorAll('.surrogate-ghost-callout')) {
-        if (old.parentElement) old.parentElement.children = old.parentElement.children.filter(c => c !== old);
-        old.remove?.();
-      }
-      if (!hoveredShelfUnitId) return;
-      const state = getState();
-      const unit = state.units.find(u => u.id === hoveredShelfUnitId);
-      if (!unit) return;
-      const lastOmission = unit.omissions?.at(-1);
-      const targetSectionId = lastOmission?.sectionId || state.sections[0]?.id;
-      const secNode = previewRoot.querySelector(`[data-preview-section="${targetSectionId}"]`);
-      if (!secNode || typeof document.createElement !== 'function') return;
-      const ghost = document.createElement('aside');
-      ghost.className = 'surrogate-ghost-callout';
-      ghost.textContent = `👻 Squeezed out to Shelf (${D.count(lastOmission?.text || unit.variants[3])}w): “${lastOmission?.text || unit.variants[3]}” — drag pebble back to restore.`;
-      if (typeof secNode.appendChild === 'function') secNode.appendChild(ghost);
-    }
-
-    function setupManuscriptPullToSolidify() {
-      if (!previewRoot || previewRoot.dataset.surrogateBound === 'true') return;
-      previewRoot.dataset.surrogateBound = 'true';
-
-      previewRoot.addEventListener('pointerdown', event => {
-        if (event.button !== 0) return;
-        const secEl = event.target.closest?.('[data-preview-section]');
-        const copyEl = event.target.closest?.('.article-copy');
-        if (!secEl || !copyEl || event.target.closest?.('[data-article-unit]')) return;
-        const sectionId = secEl.dataset.previewSection;
-        const working = D.workingText(getState(), sectionId);
-        if (!working.trim()) return;
-
-        // Pick sentence nearest click or current selection
-        const selText = global.getSelection?.()?.toString().trim();
-        const sentences = working.match(/[^.!?\n]+[.!?]?/g)?.map(s => s.trim()).filter(Boolean) || [working.trim()];
-        const candidate = (selText && working.includes(selText)) ? selText : sentences[0];
-        if (!candidate) return;
-
-        pullGesture = { sectionId, text: candidate, startY: event.clientY, hintEl: null };
-        const onMove = moveEvent => {
-          if (!pullGesture) return;
-          const dy = pullGesture.startY - moveEvent.clientY;
-          if (dy > 18) {
-            if (!pullGesture.hintEl && document.body?.appendChild) {
-              const hint = document.createElement('div');
-              hint.className = 'upward-pull-hint';
-              document.body.appendChild(hint);
-              pullGesture.hintEl = hint;
-            }
-            if (pullGesture.hintEl) {
-              pullGesture.hintEl.textContent = dy >= 28
-                ? `◆ Release to solidify Core Pebble (${D.count(pullGesture.text)}w)`
-                : '↑ Pull upward to solidify as Core Pebble';
-              pullGesture.hintEl.style.left = `${moveEvent.clientX - 90}px`;
-              pullGesture.hintEl.style.top = `${moveEvent.clientY - 38}px`;
-            }
-          }
-        };
-        const onEnd = endEvent => {
-          previewRoot.removeEventListener('pointermove', onMove);
-          previewRoot.removeEventListener('pointerup', onEnd);
-          previewRoot.removeEventListener('pointercancel', onEnd);
-          if (!pullGesture) return;
-          const dy = pullGesture.startY - endEvent.clientY;
-          pullGesture.hintEl?.remove?.();
-          const { sectionId: sid, text } = pullGesture;
-          pullGesture = null;
-          if (dy >= 28) {
-            change(s => {
-              let next = D.addUnit(s, { sectionId: sid, text, priority: 'required' });
-              const created = next.units.at(-1);
-              next = D.updateUnit(next, created.id, { variants: buildLocalVariants(text) });
-              return next;
-            });
-            notify('Solidified sentence into a Solid Core pebble (Shift+Click pebble to soften).');
-          }
-        };
-        previewRoot.addEventListener('pointermove', onMove);
-        previewRoot.addEventListener('pointerup', onEnd);
-        previewRoot.addEventListener('pointercancel', onEnd);
-      });
-    }
-
-    function pebbleMarkup(unit, coverage) {
-      const isSolid = unit.locked || unit.priority === 'required';
-      const cls = isSolid ? 'pebble-solid' : unit.priority === 'optional' ? 'pebble-optional' : 'pebble-flexible';
-      const poppedCls = recentlyPopped.has(unit.id) ? 'pebble-popped' : '';
-      const icon = unit.locked ? '🔒' : isSolid ? '◆' : unit.priority === 'optional' ? '◌' : '●';
-      const w = unitWords(unit, coverage);
-      return `<button type="button" class="surrogate-pebble ${cls} ${poppedCls}" data-pebble-id="${unit.id}" draggable="${!unit.locked}" title="Click: cycle compression · Shift+Click: toggle Solid/Buoyant · Drag: move or shelve"><span aria-hidden="true">${icon}</span><span class="pebble-label">${escape(shortLabel(unit.variants[unit.level] || unit.variants[3]))}</span><span class="pebble-words">${w}w</span></button>`;
+    function scaleFor(counts, budget) {
+      const base = Math.max(1, counts.working, budget);
+      return Math.ceil(base + Math.max(12, base * .18));
     }
 
     function render(counts = D.counts(getState())) {
       const state = getState();
       const coverage = D.unitCoverages(state);
-      const shelfUnits = state.units.filter(u => u.sectionId === null);
-      const scaleMax = Math.max(state.budget, counts.working, 1);
-
-      const tanksHtml = state.sections.map((section, idx) => {
-        const metrics = sectionMetrics(state, section, counts, coverage);
-        const overSection = section.target > 0 && metrics.working > section.target;
-        const hitCls = floorHitSection === section.id ? 'floor-hit' : '';
-        const dividerHtml = idx < state.sections.length - 1
-          ? `<button type="button" class="surrogate-divider" data-surrogate-divider="${idx}" aria-label="Squeeze or transfer between ${escape(section.title)} and ${escape(state.sections[idx + 1].title)}"><span class="surrogate-divider-grip">‖</span></button>`
-          : '';
-        return `<div class="surrogate-tank tank-tone-${idx % 6} ${overSection ? 'over-budget' : ''} ${hitCls}" data-surrogate-tank="${section.id}">
-          <div class="tank-solid-floor" data-floor-for="${section.id}"></div>
-          <div class="tank-liquid-fill" data-liquid-for="${section.id}"></div>
-          <div class="tank-head">
-            <span class="tank-title">${section.locked ? '🔒 ' : ''}${escape(section.title || 'Untitled')}</span>
-            <span class="tank-metrics">${metrics.working}w / ${section.target}w</span>
-          </div>
-          <div class="tank-pebbles">${metrics.units.map(u => pebbleMarkup(u, coverage)).join('')}</div>
-          <div class="tank-submeta">
-            <span>◆ Core floor ${metrics.solidFloor}w</span>
-            <span>≈ Fluid ${metrics.fluidWords}w</span>
-          </div>
-        </div>${dividerHtml}`;
-      }).join('');
-
-      root.innerHTML = `
-        <div class="surrogate-toolbar">
-          <div class="surrogate-legend">
-            <span class="surrogate-legend-item"><i class="swatch-solid"></i> Solid Core (un-squeezable floor)</span>
-            <span class="surrogate-legend-item"><i class="swatch-fluid"></i> Stylistic Liquid (drains first)</span>
-            <span class="surrogate-legend-item"><i class="swatch-pebble"></i> Buoyant Pebble (pops up when squeezed · pull prose ↑ to solidify)</span>
-          </div>
-          <button type="button" class="surrogate-demo-btn" id="surrogate-load-demo">Load NSF 145w Grant Demo</button>
-        </div>
-        <div class="surrogate-shelf" id="surrogate-shelf" data-surrogate-shelf="true">
-          <span class="surrogate-shelf-label">Buoyant Shelf (${shelfUnits.length})</span>
-          ${shelfUnits.length
-            ? shelfUnits.map(u => pebbleMarkup(u, coverage)).join('')
-            : '<span class="surrogate-shelf-empty">Squeezed-out pebbles pop up here · or type a seed idea →</span>'}
-          <span class="surrogate-seed-form">
-            <input type="text" id="surrogate-seed-input" class="surrogate-seed-input" maxlength="400" placeholder="+ Type idea &amp; Enter to drop pebble">
-          </span>
-        </div>
-        <div class="surrogate-track-wrap">
-          <div class="surrogate-limit-marker" id="surrogate-limit-marker"><span class="surrogate-limit-badge">LIMIT ${state.budget}w</span></div>
-          <div class="surrogate-track" id="surrogate-track">
-            ${tanksHtml}
-            <button type="button" class="surrogate-tail" id="surrogate-tail" title="Drop any pebble here or click to form a missing section">
-              <strong>+ Form Section</strong>
-              <span>Drop pebble or click</span>
-            </button>
-          </div>
-        </div>`;
-
-      recentlyPopped.clear();
-
-      // Apply dynamic geometry via CSSOM (CSP style-src 'self' safe)
-      const limitMarker = root.querySelector('[id="surrogate-limit-marker"]');
-      if (limitMarker) {
-        const pct = Math.min(100, Math.max(4, (state.budget / scaleMax) * 100));
-        limitMarker.style.left = `${pct}%`;
-      }
-
-      state.sections.forEach(section => {
-        const tank = root.querySelector(`[data-surrogate-tank="${section.id}"]`);
-        const floorEl = root.querySelector(`[data-floor-for="${section.id}"]`);
-        const liquidEl = root.querySelector(`[data-liquid-for="${section.id}"]`);
-        if (!tank) return;
-        const metrics = sectionMetrics(state, section, counts, coverage);
-        const share = Math.max(8, (Math.max(section.target, metrics.working, 4) / scaleMax) * 100);
-        tank.style.flex = `${share} 1 0%`;
-        const denom = Math.max(section.target, metrics.working, 1);
-        if (floorEl) floorEl.style.width = `${Math.min(100, (metrics.solidFloor / denom) * 100)}%`;
-        if (liquidEl) liquidEl.style.height = `${Math.min(100, Math.max(14, (metrics.fluidWords / denom) * 100))}%`;
+      const info = state.sections.map(s => measure(state,s,coverage,counts));
+      const scale = pointer?.kind === 'divider' ? pointer.scale : scaleFor(counts,state.budget);
+      const shelves = state.units.filter(u => u.sectionId === null && present(u,coverage[u.id]));
+      const activeFocus = root.contains?.(document.activeElement) ? document.activeElement.dataset : null;
+      const previousScroll = root.querySelector('.surrogate-chart-scroll')?.scrollLeft || 0;
+      const capturedSeed = box('surrogate-seed-input')?.value || '';
+      latest = {coverage,info,scale};
+      const tank = (s,i) => {
+        const m = info[i];
+        if (!m.working) return '';
+        return `<div class="surrogate-tank tank-tone-${i%6}" data-surrogate-tank="${s.id}">
+          <div class="tank-solid-floor" data-floor-for="${s.id}"></div><div class="tank-liquid-fill" data-liquid-for="${s.id}"></div>
+          <div class="tank-head"><span class="tank-title">${i+1}. ${escape(s.title)}</span><span class="tank-metrics">${m.working}w</span></div>
+          <div class="tank-pebbles">${m.cards.map(c=>pebble(c.unit,coverage)).join('')}</div>
+          <div class="tank-submeta"><span>Liquid +${m.fluid}w</span></div>
+          <button type="button" class="surrogate-divider" data-surrogate-divider="${s.id}" aria-label="Resize ${escape(s.title)} wording" title="Drag left to compress or right to expand. Arrow keys change wording."${s.locked ? ' disabled' : ''}><span class="surrogate-divider-grip">‖</span></button></div>`;
+      };
+      const empty = state.sections.filter((s,i) => !info[i].working);
+      const magnitude = 10 ** Math.floor(Math.log10(scale / 4));
+      const interval = ([1,2,5,10].find(n => magnitude*n >= scale/5) || 10)*magnitude;
+      const ticks = [];
+      for (let n=0; n<scale; n+=interval) ticks.push(n);
+      root.innerHTML = `<div class="surrogate-shelf" id="surrogate-shelf" data-surrogate-shelf="true">
+        <div class="surrogate-shelf-head"><span class="surrogate-shelf-label">Squeezed-out &amp; scratchpad shelf</span><span class="surrogate-shelf-empty">Drag an idea into the manuscript</span></div>
+        ${shelves.map(u=>pebble(u,coverage)).join('')}
+        <span class="surrogate-seed-form"><input type="text" id="surrogate-seed-input" class="surrogate-seed-input" maxlength="400" aria-label="New shelf idea" placeholder="+ Add idea · Enter"></span></div>
+        <div class="surrogate-chart ${counts.working > state.budget ? 'is-over' : ''}"><div class="surrogate-toolbar"><span class="surrogate-section-label">Solid-fluid stacked bar</span>
+        <span class="surrogate-legend"><span class="surrogate-legend-item"><i class="swatch-pebble"></i>Soft pebble</span><span class="surrogate-legend-item"><i class="swatch-solid"></i>Solid core</span></span></div>
+        <div class="surrogate-chart-scroll surrogate-scroll"><div class="surrogate-track-wrap">
+        <div class="surrogate-limit-marker" id="surrogate-limit-marker"><span class="surrogate-limit-badge">${state.budget} words limit</span></div>
+        <div class="surrogate-track" id="surrogate-track">${state.sections.map(tank).join('')}<button type="button" class="surrogate-tail" id="surrogate-tail" aria-label="Form a new section"><strong>+ New section</strong><span>Drop a block here</span></button>${counts.working > state.budget ? '<div class="surrogate-overage" id="surrogate-overage"><span>Over budget +'+(counts.working-state.budget)+'w</span></div>' : ''}</div>
+        <div class="surrogate-ruler" aria-hidden="true">${ticks.map(n=>`<span>${n}w</span>`).join('')}</div></div></div>
+        ${empty.length ? `<div class="surrogate-empty-targets">${empty.map(s=>`<span class="surrogate-empty-tank" data-surrogate-tank="${s.id}">${escape(s.title)} · 0w</span>`).join('')}</div>` : ''}</div>`;
+      const wrap = root.querySelector('.surrogate-track-wrap');
+      const scroll = root.querySelector('.surrogate-chart-scroll');
+      if (wrap) wrap.style.minWidth = Math.max(620, 138 * (state.sections.length - empty.length) + 110) + 'px';
+      if (scroll) scroll.scrollLeft = previousScroll;
+      const marker = box('surrogate-limit-marker');
+      if (marker) marker.style.left = Math.min(100,state.budget/scale*100) + '%';
+      const overage = box('surrogate-overage');
+      if (overage) overage.style.left = marker.style.left;
+      state.sections.forEach((s,i) => {
+        const el = root.querySelector('[data-surrogate-tank="'+s.id+'"]');
+        if (!el || !info[i].working) return;
+        el.style.flex = '0 0 ' + (info[i].working/scale*100) + '%';
+        const floor = root.querySelector('[data-floor-for="'+s.id+'"]');
+        if (floor) floor.style.width = info[i].floor/info[i].working*100 + '%';
+        const liquid = root.querySelector('[data-liquid-for="'+s.id+'"]');
+        if (liquid) liquid.style.height = Math.max(8,info[i].fluid/info[i].working*100) + '%';
       });
+      [...root.querySelectorAll('.surrogate-ruler span')].forEach((node,i) => {node.style.left=ticks[i]/scale*100+'%';});
+      const seed = box('surrogate-seed-input');
+      if (seed) seed.value = capturedSeed;
+      if (activeFocus?.surrogateDivider) root.querySelector('[data-surrogate-divider="'+activeFocus.surrogateDivider+'"]')?.focus({preventScroll:true});
+      if (activeFocus?.pebbleId) root.querySelector('[data-pebble-id="'+activeFocus.pebbleId+'"]')?.focus({preventScroll:true});
+      brush(hovered);
+      touched.clear();
+    }
 
-      // Demo loader
-      const demoBtn = root.querySelector('[id="surrogate-load-demo"]');
-      if (demoBtn) {
-        demoBtn.onclick = () => {
-          change(() => buildAcademicDemoState(D));
-          notify('Loaded NSF 145w Grant Demo (currently 164w). Drag ‖ handles left to drain liquid & pop soft pebbles!');
-        };
+    function brush(id) {
+      hovered = id || null;
+      if (!previewRoot) return;
+      previewRoot.querySelectorAll('.surrogate-ghost-callout').forEach(node => node.remove());
+      root.querySelectorAll('[data-pebble-id]').forEach(chip => chip.classList.toggle('is-highlighted', chip.dataset.pebbleId === id));
+      const unit = id && lookup(id);
+      highlight?.(unit?.sectionId ? unit : null);
+      if (!unit || unit.sectionId) return;
+      const origin = unit.omissions.at(-1);
+      const section = origin && previewRoot.querySelector('[data-preview-section="'+origin.sectionId+'"]');
+      const ghost = document.createElement('aside');
+      ghost.className = 'surrogate-ghost-callout';
+      const quote = origin?.text || unit.variants[unit.level];
+      ghost.setAttribute('aria-label', origin ? 'Omitted passage' : 'Unplaced shelf idea');
+      ghost.textContent = (origin ? 'On shelf' : 'Unplaced shelf idea') + ' · ' + words(quote) + ' words — ' + quote;
+      (section || previewRoot).appendChild(ghost);
+    }
+
+    function watchBrush(node) {
+      function cardAt(el) { return el?.closest?.('[data-pebble-id], [data-article-unit]'); }
+      function fromEvent(e, entering) {
+        if (pointer || (e.pointerType && e.pointerType === 'touch')) return;
+        const el = cardAt(e.target);
+        if (!el || el === cardAt(e.relatedTarget)) return;
+        if (entering) {
+          brush(el.dataset.pebbleId || el.dataset.articleUnit);
+          guide('inspect');
+        }
+        else brush(null);
       }
+      for (const name of ['pointerover','focusin']) node.addEventListener(name,e=>fromEvent(e,true));
+      for (const name of ['pointerout','focusout']) node.addEventListener(name,e=>fromEvent(e,false));
+    }
 
-      // Seed input on shelf
-      const seedInput = root.querySelector('[id="surrogate-seed-input"]');
-      if (seedInput) {
-        seedInput.onkeydown = e => {
-          if (e.key !== 'Enter') return;
-          e.preventDefault();
-          const val = seedInput.value.trim();
-          if (!val) return;
-          change(s => {
-            let next = D.addUnit(s, { sectionId: null, text: val, priority: 'flexible' });
-            const created = next.units.at(-1);
-            next = D.updateUnit(next, created.id, { variants: buildLocalVariants(val) });
-            return next;
-          });
-          notify('Added buoyant pebble to shelf — drag it into any section tank or onto + Form Section.');
-        };
+    function addWording(state, sectionId, text, solid) {
+      const next = D.addUnit(state, {sectionId, text});
+      const id = next.units.find(u => !state.units.some(old => old.id === u.id)).id;
+      const variants = global.WordShiftPassages?.variants(text);
+      return D.updateUnit(next,id,{solid,...(variants ? {variants} : {})});
+    }
+
+    function perform(operation, message) {
+      const succeeded = change(operation);
+      if (succeeded && message) notify(message);
+      return succeeded;
+    }
+
+    function cycle(id, toggle) {
+      const unit = lookup(id);
+      if (!unit) return;
+      if (unit.locked || getState().sections.find(s=>s.id===unit.sectionId)?.locked) {
+        notify('Unlock the card or section to change its wording.');
+        return;
       }
-
-      // Tail click / drop
-      const tail = root.querySelector('[id="surrogate-tail"]');
-      if (tail) {
-        tail.onclick = () => formMissingSectionWithPebble(null);
-        tail.addEventListener('dragover', e => { if (dragPebbleId) { e.preventDefault(); tail.classList.add('drop-active'); } });
-        tail.addEventListener('dragleave', () => tail.classList.remove('drop-active'));
-        tail.addEventListener('drop', e => {
-          e.preventDefault();
-          tail.classList.remove('drop-active');
-          const id = dragPebbleId;
-          dragPebbleId = null;
-          if (id) formMissingSectionWithPebble(id);
-        });
+      if (toggle) {
+        if (unit.priority === 'required') {notify('Must keep protects this core.');return;}
+        if (!unit.sectionId) {notify('Place the card in a section to anchor it.');return;}
+        perform(s => D.updateUnit(s,id,{solid:!unit.solid}), unit.solid ? 'Changed to a soft pebble.' : 'Anchored as a solid core.');
+        return;
       }
+      for (let i=1;i<4;i++) {
+        const level = (unit.level + 4 - i) % 4;
+        const text = unit.variants[level];
+        if (text?.trim() && text.includes(unit.keepPhrase) && text !== latest.coverage[id]?.text) {
+          perform(s=>directEdit(s,[{id,level}]));
+          return;
+        }
+      }
+      openVariants?.(id);
+    }
 
-      // Shelf drop (manual un-pack to shelf)
-      const shelfEl = root.querySelector('[id="surrogate-shelf"]');
-      if (shelfEl) {
-        shelfEl.addEventListener('dragover', e => {
-          if (!dragPebbleId) return;
-          const u = getState().units.find(item => item.id === dragPebbleId);
-          if (u && u.sectionId && u.priority !== 'required' && !u.locked) {
-            e.preventDefault();
-            shelfEl.classList.add('drop-active');
-          }
-        });
-        shelfEl.addEventListener('dragleave', () => shelfEl.classList.remove('drop-active'));
-        shelfEl.addEventListener('drop', e => {
-          e.preventDefault();
-          shelfEl.classList.remove('drop-active');
-          const id = dragPebbleId;
-          dragPebbleId = null;
-          if (!id) return;
+    function nextWording(state, sectionId, direction) {
+      const section = state.sections.find(s=>s.id===sectionId);
+      if (!section || section.locked) return;
+      const m = measure(state,section);
+      const options = m.cards.filter(c=>!exact(c.unit)).flatMap(c=>c.options
+        .filter(o=>direction < 0 ? o.level<c.unit.level && o.words<c.current : o.level>c.unit.level && o.words>c.current)
+        .map(o=>({card:c,option:o,delta:Math.abs(o.words-c.current)})))
+        .sort((a,b)=>a.delta-b.delta || rank(a.card.unit)-rank(b.card.unit));
+      if (options.length) {
+        const {card,option} = options[0];
+        if (perform(s=>directEdit(s,[{id:card.unit.id,level:option.level}]))) guide('squeeze');
+      } else if (direction < 0) {
+        const soft = m.cards.filter(c=>mayPop(c.unit)).sort((a,b)=>rank(a.unit)-rank(b.unit))[0];
+        if (soft && !(m.keepLast && m.cards.length===1)) {
+          touched.add(soft.unit.id);
+          if (perform(s=>move(s,soft.unit.id,null),'Moved the softest remaining block to the shelf.')) guide('squeeze');
+        }
+        else notify('Core floor reached.');
+      } else notify('Full saved wording reached.');
+    }
+
+    root.addEventListener('keydown', e => {
+      const focusedCard=e.target.closest?.('[data-pebble-id]');
+      if (e.key==='F2' && focusedCard) {
+        e.preventDefault();
+        openVariants?.(focusedCard.dataset.pebbleId);
+        return;
+      }
+      if (e.target.id === 'surrogate-seed-input' && e.key === 'Enter') {
+        e.preventDefault();
+        const text = e.target.value.trim();
+        if (text && perform(s=>addWording(s,null,text,false),'Added an idea to the shelf.')) {
+          const field = box('surrogate-seed-input');
+          if (field) { field.value=''; field.focus(); }
+        }
+      }
+      const divider = e.target.closest?.('[data-surrogate-divider]');
+      if (divider && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
+        e.preventDefault();
+        nextWording(getState(),divider.dataset.surrogateDivider,e.key === 'ArrowLeft' ? -1 : 1);
+      }
+    });
+
+    root.addEventListener('click', e => {
+      if (suppressClick) return;
+      const chip = e.target.closest?.('[data-pebble-id]');
+      if (chip) cycle(chip.dataset.pebbleId, e.shiftKey);
+      else if (e.target.closest?.('#surrogate-tail')) perform(s=>D.addSection(s,'New section'));
+    });
+
+    function sentenceAt(e, node, sectionId) {
+      const source = D.workingText(getState(),sectionId);
+      const caret = document.caretPositionFromPoint?.(e.clientX,e.clientY);
+      const range = !caret && document.caretRangeFromPoint?.(e.clientX,e.clientY);
+      const textNode = caret?.offsetNode || range?.startContainer;
+      const copy = node.closest('[data-prose-offset]');
+      if (!copy || !textNode || !copy.contains(textNode)) return '';
+      const local = document.createRange();
+      local.selectNodeContents(copy);
+      local.setEnd(textNode,caret?.offset ?? range.startOffset);
+      const offset = Number(copy.dataset.proseOffset) + local.toString().length;
+      const segments = new Intl.Segmenter(undefined,{granularity:'sentence'}).segment(source);
+      const sentence = segments.containing(Math.max(0,Math.min(source.length-1,offset)));
+      if (!sentence) return '';
+      let start=sentence.index, end=start+sentence.segment.length;
+      for (const range of Object.values(latest.coverage)) {
+        if (range.sectionId!==sectionId || range.start<0) continue;
+        if (range.end<=offset) start=Math.max(start,range.end);
+        else if (range.start>=offset) end=Math.min(end,range.start);
+        else return '';
+      }
+      return source.slice(start,end).trim();
+    }
+
+    function destinationAt(x,y) {
+      const el = document.elementFromPoint(x,y)?.closest('[data-surrogate-tank], [data-surrogate-shelf], #surrogate-tail, [data-preview-section]');
+      if (!el || (!root.contains(el) && !previewRoot?.contains(el))) return null;
+      return {node:el, id:el.dataset.surrogateTank || el.dataset.previewSection || (el.id === 'surrogate-tail' ? 'new' : null)};
+    }
+
+    function showHint(x,y,text) {
+      if (!hint) {
+        hint=document.createElement('div');
+        hint.className='upward-pull-hint surrogate-drop-hint';
+        hint.style.pointerEvents='none';
+        document.body.appendChild(hint);
+      }
+      hint.textContent=text;
+      hint.style.left=Math.max(8,Math.min(global.innerWidth-180,x+12))+'px';
+      hint.style.top=Math.max(4,y-36)+'px';
+    }
+
+    function departingChips(before, after) {
+      const sources = [];
+      touched = new Set();
+      for (const unit of after.units) {
+        if (unit.sectionId || !before.units.some(old=>old.id===unit.id && old.sectionId)) continue;
+        touched.add(unit.id);
+        const chip = root.querySelector('[data-pebble-id="'+unit.id+'"]');
+        if (chip) sources.push({id:unit.id, rect:chip.getBoundingClientRect()});
+      }
+      return sources;
+    }
+
+    function animateArrivals(sources) {
+      if (global.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return;
+      for (const {id,rect} of sources) {
+        const destination = root.querySelector('[data-pebble-id="'+id+'"]');
+        if (!destination?.animate) continue;
+        const end = destination.getBoundingClientRect();
+        const dx = rect.left-end.left, dy = rect.top-end.top;
+        destination.animate([
+          {transform:'translate('+dx+'px,'+dy+'px) scale(.9)', opacity:.75},
+          {transform:'translate('+dx*.45+'px,'+(dy*.35-15)+'px)', opacity:1, offset:.55},
+          {transform:'translate(0,0)'}
+        ],{duration:340,easing:'ease-out'});
+      }
+    }
+
+    function clearPointer() {
+      removeListeners?.();
+      removeListeners = null;
+      if (pointer?.capture?.hasPointerCapture?.(pointer.pointerId)) pointer.capture.releasePointerCapture(pointer.pointerId);
+      hint?.remove();
+      hint = null;
+      targetNode?.classList.remove('drop-active');
+      targetNode = null;
+      root.querySelector('.floor-hit')?.classList.remove('floor-hit');
+      document.body.classList.remove('surrogate-dragging');
+      pointer = null;
+    }
+
+    function bindPointer(p) {
+      pointer = p;
+      // The app redraws the manuscript and replaces the handle as wording changes.
+      // The window, unlike those nodes, survives every redraw.
+      const moveHandler = e => {
+        if (e.pointerId !== p.pointerId) return;
+        if (getRevision && p.revision !== getRevision()) {clearPointer(); return;}
+        const dx=e.clientX-p.x, dy=e.clientY-p.y;
+        if (!p.active && Math.hypot(dx,dy)<5) return;
+        if (!p.active) {
+          if (p.kind==='prose' && (dy>=0 || Math.abs(dx)>-dy)) {clearPointer();return;}
+          p.active=true;
+          brush(null);
+          document.body.classList.add('surrogate-dragging');
+          p.capture = p.source === 'bar' ? root : previewRoot;
+          p.capture.setPointerCapture?.(p.pointerId);
+          if (p.kind === 'divider') startGesture();
+        }
+        e.preventDefault();
+        if (p.kind === 'divider') {
+          const desired=p.metrics.working+Math.round(dx/p.width*p.scale);
+          if (p.last === desired) return;
+          p.last=desired;
           try {
-            const next = D.applyContent(getState(), [{ id, sectionId: null }]);
-            recentlyPopped.add(id);
-            stageExchange(next);
-            notify('Moved pebble to Buoyant Shelf.');
-          } catch (err) { notify(err.message, true); }
-        });
+            const ops=planResize(p.metrics,desired);
+            const key=JSON.stringify(ops);
+            if (key!==p.operationKey) {
+              const next=directEdit(p.base,ops);
+              const departing=departingChips(getState(),next);
+              change(()=>next,{record:false});
+              animateArrivals(departing);
+              p.operationKey=key;
+            }
+            p.revision=getRevision?.();
+            const hit=desired < p.metrics.floor;
+            const tank=root.querySelector('[data-surrogate-tank="'+p.section+'"]');
+            tank?.classList.toggle('floor-hit',hit);
+            if (tank?.classList.contains('surrogate-tank')) {
+              const max=p.metrics.working+p.metrics.cards.reduce((extra,c)=>extra+Math.max(0,...c.options.map(o=>o.words-c.current)),0);
+              const span=Math.max(p.metrics.floor,Math.min(desired,max));
+              tank.style.flexBasis=span/p.scale*100+'%';
+            }
+            const actual=words(D.workingText(getState(),p.section));
+            const popped=ops.filter(op=>op.sectionId===null).length;
+            showHint(e.clientX,e.clientY,hit ? 'Core floor · '+actual+' words' : actual+' words'+(popped ? ' · '+popped+' on shelf' : ''));
+          } catch(error) {
+            clearPointer();
+            cancelGesture();
+            notify(error.message,true);
+          }
+        } else {
+          targetNode?.classList.remove('drop-active');
+          const dest=destinationAt(e.clientX,e.clientY);
+          targetNode=dest?.node || null;
+          targetNode?.classList.add('drop-active');
+          const solidify=p.source==='article' && dy < -27 && !dest?.node.closest('.surrogate-track, .surrogate-shelf');
+          const text=solidify ? 'Release to anchor this passage' : p.text || (p.unit && label(p.unit));
+          showHint(e.clientX,e.clientY,text);
+        }
+      };
+      const finish = e => {
+        if (e.pointerId !== p.pointerId) return;
+        if (!p.active) {clearPointer();return;}
+        if (p.kind==='divider' && p.last !== p.metrics.working+Math.round((e.clientX-p.x)/p.width*p.scale)) {
+          moveHandler(e);
+          if (!pointer) return;
+        }
+        const dy=e.clientY-p.y;
+        const dest=p.kind==='divider' ? null : destinationAt(e.clientX,e.clientY);
+        clearPointer();
+        suppressClick=true;
+        global.setTimeout(()=>{suppressClick=false;},0);
+        if (getRevision && p.revision !== getRevision()) return;
+        if (p.kind==='divider') {
+          if (words(D.workingText(getState(),p.section)) !== p.metrics.working) guide('squeeze');
+          endGesture();
+          render();
+          return;
+        }
+        if (p.kind==='prose') {
+          if (dy <= -28 && !getState().sections.find(s=>s.id===p.section)?.locked) {
+            if (perform(s=>addWording(s,p.section,p.text,true),'Anchored this passage as a solid core.')) guide('inspect');
+          }
+          return;
+        }
+        if ((p.source === 'article' && dy <= -28 && !dest) || (dest && dest.id && dest.id === p.unit.sectionId)) {
+          if (perform(s=>D.updateUnit(s,p.unit.id,{solid:true}),'Anchored this passage as a solid core.')) guide('inspect');
+        } else if (dest && p.unit.sectionId !== dest.id) {
+          let departing=[];
+          if (perform(s=>{
+            const next=move(s,p.unit.id,dest.id);
+            departing=departingChips(s,next);
+            return next;
+          },dest.id === null ? 'Moved the block to the shelf.' : 'Anchored the block in its destination.')) {
+            animateArrivals(departing);
+            guide('move');
+          }
+        }
+      };
+      const cancel = () => {
+        clearPointer();
+        if (p.active && p.kind==='divider' && (!getRevision || p.revision===getRevision())) cancelGesture();
+      };
+      const cancelEvent = e => {if(e.pointerId===p.pointerId) cancel();};
+      const keyEvent = e => {if(e.key==='Escape'){e.preventDefault();cancel();}};
+      global.addEventListener('pointermove',moveHandler,{passive:false});
+      global.addEventListener('pointerup',finish);
+      global.addEventListener('pointercancel',cancelEvent);
+      global.addEventListener('blur',cancel);
+      global.addEventListener('keydown',keyEvent);
+      removeListeners=()=>{
+        global.removeEventListener('pointermove',moveHandler);
+        global.removeEventListener('pointerup',finish);
+        global.removeEventListener('pointercancel',cancelEvent);
+        global.removeEventListener('blur',cancel);
+        global.removeEventListener('keydown',keyEvent);
+      };
+    }
+
+    function begin(e,source) {
+      if (e.button!==0 || e.isPrimary===false || pointer || (source==='article' && e.target.closest('del'))) return;
+      const base=getState();
+      const p={source,base,x:e.clientX,y:e.clientY,pointerId:e.pointerId,active:false,revision:getRevision?.()};
+      const divider=e.target.closest('[data-surrogate-divider]');
+      if (divider) {
+        const id=divider.dataset.surrogateDivider;
+        const section=base.sections.find(s=>s.id===id);
+        const track=box('surrogate-track');
+        if (!section || section.locked || !track?.getBoundingClientRect().width) return;
+        e.preventDefault();
+        divider.focus({preventScroll:true});
+        bindPointer({...p,kind:'divider',section:id,metrics:measure(base,section),scale:latest.scale,width:track.getBoundingClientRect().width});
+        return;
       }
-
-      // Section tank drops
-      for (const tank of root.querySelectorAll('[data-surrogate-tank]')) {
-        const sid = tank.dataset.surrogateTank;
-        tank.addEventListener('dragover', e => {
-          if (!dragPebbleId) return;
-          e.preventDefault();
-          tank.classList.add('drop-active');
-        });
-        tank.addEventListener('dragleave', () => tank.classList.remove('drop-active'));
-        tank.addEventListener('drop', e => {
-          e.preventDefault();
-          tank.classList.remove('drop-active');
-          const id = dragPebbleId;
-          dragPebbleId = null;
-          if (id) dropPebbleIntoSection(id, sid);
-        });
+      const chip=e.target.closest('[data-pebble-id], [data-article-unit]');
+      if (chip) {
+        const unit=lookup(chip.dataset.pebbleId || chip.dataset.articleUnit);
+        if (unit && !unit.locked && !base.sections.find(s=>s.id===unit.sectionId)?.locked) bindPointer({...p,kind:'block',unit});
+        return;
       }
-
-      // Pebble interactions (hover brushing, ghost callout, drag, click compression)
-      for (const btn of root.querySelectorAll('[data-pebble-id]')) {
-        const uid = btn.dataset.pebbleId;
-        const unit = state.units.find(u => u.id === uid);
-        if (!unit) continue;
-        btn.onclick = e => cyclePebbleState(unit, e);
-        btn.addEventListener('mouseenter', () => {
-          if (unit.sectionId) highlight?.(unit, { scroll: false });
-          else { hoveredShelfUnitId = uid; renderGhostCallout(); }
-        });
-        btn.addEventListener('mouseleave', () => {
-          if (unit.sectionId) highlight?.(null);
-          else { hoveredShelfUnitId = null; renderGhostCallout(); }
-        });
-        btn.addEventListener('dragstart', e => {
-          dragPebbleId = uid;
-          e.dataTransfer?.setData('text/plain', uid);
-        });
-        btn.addEventListener('dragend', () => { dragPebbleId = null; });
+      if (source==='article') {
+        const section=e.target.closest('[data-preview-section]')?.dataset.previewSection;
+        if (!section || base.sections.find(s=>s.id===section)?.locked || !e.target.closest('[data-prose-offset]')) return;
+        const text=sentenceAt(e,e.target,section);
+        if (text) bindPointer({...p,kind:'prose',section,text});
       }
+    }
 
-      // Fluid Squeeze Handle dragging (`||`)
-      for (const handle of root.querySelectorAll('[data-surrogate-divider]')) {
-        const idx = Number(handle.dataset.surrogateDivider);
-        handle.onpointerdown = e => {
-          const current = getState();
-          const leftSec = current.sections[idx];
-          const rightSec = current.sections[idx + 1];
-          if (!leftSec || !rightSec || leftSec.locked || rightSec.locked) return;
-          e.preventDefault();
-          handle.setPointerCapture?.(e.pointerId);
-          const trackWidth = root.querySelector('[id="surrogate-track"]')?.getBoundingClientRect?.().width || 600;
-          const startX = e.clientX;
-          const snapshotState = JSON.parse(JSON.stringify(current));
-
-          const onMove = ev => {
-            const rawDelta = Math.round(((startX - ev.clientX) / trackWidth) * Math.max(snapshotState.budget, 100));
-            const desiredLeft = Math.max(0, leftSec.target - rawDelta);
-            const compressed = compressSectionToTarget(snapshotState, leftSec.id, desiredLeft);
-            floorHitSection = compressed.hitFloor ? leftSec.id : null;
-            compressed.popped.forEach(id => recentlyPopped.add(id));
-            const actualDelta = Math.min(leftSec.target - compressed.clampedTarget, leftSec.target);
-            const boundedDelta = Math.max(-rightSec.target, actualDelta);
-            change(() => D.transfer(compressed.state, leftSec.id, rightSec.id, boundedDelta), { record: false });
-          };
-          const onFinish = () => {
-            handle.removeEventListener('pointermove', onMove);
-            handle.removeEventListener('pointerup', onFinish);
-            handle.removeEventListener('pointercancel', onFinish);
-            floorHitSection = null;
-            render();
-          };
-          handle.addEventListener('pointermove', onMove);
-          handle.addEventListener('pointerup', onFinish);
-          handle.addEventListener('pointercancel', onFinish);
-        };
-      }
-
-      setupManuscriptPullToSolidify();
+    for (const [node,source] of [[root,'bar'],[previewRoot,'article']]) {
+      if (!node) continue;
+      watchBrush(node);
+      node.addEventListener('pointerdown',e=>begin(e,source));
+      node.addEventListener('click',e=>{if(suppressClick){e.preventDefault();e.stopPropagation();}},true);
+      node.addEventListener('dragstart',e=>{if(pointer) e.preventDefault();});
     }
 
     function reset() {
-      dragPebbleId = null;
-      recentlyPopped.clear();
-      floorHitSection = null;
-      hoveredShelfUnitId = null;
+      clearPointer();
+      touched.clear();
+      hovered=null;
+      for (const name of ['squeeze','move','inspect']) document.getElementById('guide-'+name)?.classList.remove('is-done');
     }
-
-    return { render, reset };
+    return {render,reset};
   }
 
-  global.WordShiftSurrogateBar = { create };
-})(typeof globalThis !== 'undefined' ? globalThis : window);
+  const api={create,measure,resize,move};
+  global.WordShiftSurrogateBar=api;
+  if (typeof module!=='undefined' && module.exports) module.exports=api;
+})(typeof globalThis!=='undefined' ? globalThis : window);

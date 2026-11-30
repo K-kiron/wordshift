@@ -88,3 +88,49 @@ test('a destination fits shorter incoming wording before ejecting resident findi
   assert.deepEqual(next.units.filter(u=>u.sectionId==='section-3').map(u=>u.id).sort(),['unit-7','unit-8','unit-9']);
   assert.ok(next.units.find(u=>u.id==='unit-9').level < 3);
 });
+
+test('density follows saved wording, including the last three words of compressible prose', () => {
+  const state = D.updateUnit(fixture(), 'unit-1', {variants: [
+    minimal, 'Readers compare rooms and remember choices.', concise, full
+  ]});
+  const section = state.sections[0];
+  const before = Bar.measure(state, section);
+  assert.equal(before.densityLabel, 'Verbose framing');
+  assert.equal(before.highDensity, false);
+  const sized = text => Bar.measure(Bar.resize(state, section.id, D.count(text) + D.count(fixed)), section);
+  const four = sized(concise);
+  assert.equal(four.fluid, 4);
+  assert.equal(four.highDensity, false);
+  const three = sized('Readers compare rooms and remember choices.');
+  assert.equal(three.fluid, 3);
+  assert.equal(three.highDensity, true);
+  assert.equal(three.densityLabel, 'Balanced prose');
+  const shortest = sized(minimal);
+  assert.equal(shortest.fluid, 0);
+  assert.equal(shortest.highDensity, true);
+  assert.equal(shortest.densityLabel, 'Telegraphic density');
+});
+
+test('core meter excludes uncaptured prose and only counts protected blocks shown as solid', () => {
+  const state = fixture(), section = state.sections[0];
+  const soft = Bar.measure(state, section);
+  assert.equal(soft.coreWords, 0);
+  assert.equal(soft.floor, D.count(fixed));
+  for (const patch of [{solid:true}, {priority:'required'}, {locked:true}]) {
+    const metric = Bar.measure(D.updateUnit(state, 'unit-1', patch), section);
+    assert.equal(metric.coreWords, D.count(patch.locked ? full : minimal));
+    assert.equal(metric.floor, D.count(fixed) + metric.coreWords);
+  }
+});
+
+test('single-wording imports and wording locks do not imply high syntax density', () => {
+  const Passages = require('../web/manuscript-import.js');
+  const imported = Passages.prepare(D.importText('# Methods\n' + fixed), D);
+  const locked = D.updateUnit(fixture(), 'unit-1', {locked:true});
+  for (const state of [imported, locked]) {
+    const metric = Bar.measure(state, state.sections[0]);
+    assert.equal(metric.fluid, 0);
+    assert.equal(metric.highDensity, false);
+    assert.equal(metric.densityLabel, '');
+  }
+});

@@ -37,10 +37,21 @@
     const working = counts.sections[section.id].working;
     const uncaptured = Math.max(0, working - cards.reduce((sum, card) => sum + card.current, 0));
     const compact = uncaptured + cards.reduce((sum, card) => sum + card.minimum, 0);
+    const coreWords = cards.reduce((sum, card) => sum + (core(card.unit) ? card.minimum : 0), 0);
+    const fluid = Math.max(0, working - compact);
+    const resizable = cards.filter(card => card.options.some(option => option.words !== card.current));
+    let densityLabel = '';
+    if (resizable.length) {
+      // The prototype divides five tiers into low, middle and high bands;
+      // normalizing the workspace's four saved levels keeps the same bands.
+      const average = resizable.reduce((sum, card) => sum + card.unit.level / 3, 0) / resizable.length;
+      densityLabel = average <= 0.15 ? 'Telegraphic density' : average >= 0.775 ? 'Verbose framing' : 'Balanced prose';
+    }
     let floor = section.locked ? working : uncaptured + cards.reduce((sum, card) => sum + (mayPop(card.unit) ? 0 : card.minimum), 0);
     const keepLast = cards.length > 0 && floor === 0 && counts.working === working;
     if (keepLast) floor = Math.min(...cards.map(c => c.minimum));
-    return {cards, working, uncaptured, compact, floor, keepLast, fluid: Math.max(0, working - compact)};
+    const highDensity = resizable.length > 0 && fluid <= 3;
+    return {cards, working, uncaptured, compact, floor, keepLast, fluid, coreWords, densityLabel, highDensity};
   }
 
   // Temporary overage is visible on the ruler. The author's allocation and model rewrite mode stay independent.
@@ -162,10 +173,10 @@
       return Math.ceil(base + Math.max(12, base * .18));
     }
 
-    function render(counts = D.counts(getState())) {
+    function render(counts = D.counts(getState()), coverage, info) {
       const state = getState();
-      const coverage = D.unitCoverages(state);
-      const info = state.sections.map(s => measure(state,s,coverage,counts));
+      coverage ??= D.unitCoverages(state);
+      info ??= state.sections.map(s => measure(state,s,coverage,counts));
       const scale = pointer?.kind === 'divider' ? pointer.scale : scaleFor(counts,state.budget);
       const shelves = state.units.filter(u => u.sectionId === null && present(u,coverage[u.id]));
       const activeFocus = root.contains?.(document.activeElement) ? document.activeElement.dataset : null;
@@ -175,12 +186,15 @@
       const tank = (s,i) => {
         const m = info[i];
         if (!m.working) return '';
-        return `<div class="surrogate-tank tank-tone-${i%6}" data-surrogate-tank="${s.id}">
+        const meter = m.densityLabel
+          ? `<span class="tank-fluid" title="Words above the shortest available wording of the current blocks">Liquid fluff: +${m.fluid}w</span><span class="tank-high-density" title="The available wording is at or near its shortest length">High syntactic density</span>`
+          : `<span>${s.locked ? 'Section locked' : m.cards.length ? 'No alternate lengths' : 'No detail levels'}</span>`;
+        return `<div class="surrogate-tank tank-tone-${i%6}${m.highDensity ? ' is-dense' : ''}" data-surrogate-tank="${s.id}">
           <div class="tank-solid-floor" data-floor-for="${s.id}"></div><div class="tank-liquid-fill" data-liquid-for="${s.id}"></div>
           <div class="tank-head"><span class="tank-title">${i+1}. ${escape(s.title)}</span><span class="tank-metrics">${m.working}w</span></div>
           <div class="tank-pebbles">${m.cards.map(c=>pebble(c.unit,coverage)).join('')}</div>
-          <div class="tank-submeta"><span>Liquid +${m.fluid}w</span></div>
-          <button type="button" class="surrogate-divider" data-surrogate-divider="${s.id}" aria-label="Resize ${escape(s.title)} wording" title="Drag left to compress or right to expand. Arrow keys change wording."${s.locked ? ' disabled' : ''}><span class="surrogate-divider-grip">‖</span></button></div>`;
+          <div class="tank-submeta" id="tank-meter-${s.id}">${meter}${m.coreWords ? `<span class="tank-core" title="Minimum wording of the solid, required and wording-locked blocks">Core: ${m.coreWords}w</span>` : ''}</div>
+          <button type="button" class="surrogate-divider" data-surrogate-divider="${s.id}" aria-label="Resize ${escape(s.title)} wording" aria-describedby="tank-meter-${s.id}" title="Drag left to compress or right to expand. Arrow keys change wording."${s.locked ? ' disabled' : ''}><span class="surrogate-divider-grip">‖</span></button></div>`;
       };
       const empty = state.sections.filter((s,i) => !info[i].working);
       const magnitude = 10 ** Math.floor(Math.log10(scale / 4));
@@ -211,7 +225,7 @@
         if (!el || !info[i].working) return;
         el.style.flex = '0 0 ' + (info[i].working/scale*100) + '%';
         const floor = root.querySelector('[data-floor-for="'+s.id+'"]');
-        if (floor) floor.style.width = info[i].floor/info[i].working*100 + '%';
+        if (floor) floor.style.width = info[i].coreWords/info[i].working*100 + '%';
         const liquid = root.querySelector('[data-liquid-for="'+s.id+'"]');
         if (liquid) liquid.style.height = Math.max(8,info[i].fluid/info[i].working*100) + '%';
       });
@@ -312,7 +326,7 @@
           touched.add(soft.unit.id);
           if (perform(s=>move(s,soft.unit.id,null),'Moved the softest remaining block to the shelf.')) guide('squeeze');
         }
-        else notify('Core floor reached.');
+        else notify('Section minimum reached · '+m.working+' words.');
       } else notify('Full saved wording reached.');
     }
 
@@ -471,7 +485,7 @@
             }
             const actual=words(D.workingText(getState(),p.section));
             const popped=ops.filter(op=>op.sectionId===null).length;
-            showHint(e.clientX,e.clientY,hit ? 'Core floor · '+actual+' words' : actual+' words'+(popped ? ' · '+popped+' on shelf' : ''));
+            showHint(e.clientX,e.clientY,hit ? 'Section minimum · '+actual+' words' : actual+' words'+(popped ? ' · '+popped+' on shelf' : ''));
           } catch(error) {
             clearPointer();
             cancelGesture();

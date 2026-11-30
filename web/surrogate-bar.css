@@ -77,6 +77,10 @@
 }
 .surrogate-tank:first-of-type, .surrogate-track > .surrogate-tank:not(.surrogate-tank ~ .surrogate-tank) { border-radius: 11px 0 0 11px; }
 .surrogate-tank.floor-hit { outline: 2px solid #d18a0d; outline-offset: -2px; z-index: 2; }
+.surrogate-tank.is-dense::before, .surrogate-tank.floor-hit::before {
+  content: ""; position: absolute; inset: 0; pointer-events: none;
+  background: repeating-linear-gradient(-55deg, transparent 0 6px, #33415514 6px 8px);
+}
 .tank-solid-floor, .tank-liquid-fill { position: absolute; pointer-events: none; }
 .tank-solid-floor {
   inset: 0 auto 0 0; max-width: 100%; background: repeating-linear-gradient(-55deg,#f59e0b27 0 4px,transparent 4px 10px); border-radius: inherit;
@@ -90,7 +94,12 @@
 .tank-metrics { font-size: 10px; font-weight: 650; background: #fffc; border-radius: 4px; padding: 0 4px; }
 .tank-pebbles { display: flex; flex-wrap: wrap; align-items: start; gap: 4px; margin: 5px 0; }
 .tank-submeta, .surrogate-empty-tank { font-size: 10px; color: var(--section-ink); }
-.tank-submeta > span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tank-submeta { line-height: 1.3; row-gap: 3px; }
+.tank-submeta > span { max-width: 100%; overflow-wrap: anywhere; }
+.tank-high-density { display: none; padding: 2px 5px; border-radius: 4px; background: #fff2c6; color: #78350f; font-weight: 700; }
+.surrogate-tank:is(.is-dense,.floor-hit) .tank-high-density { display: inline-block; }
+.surrogate-tank:is(.is-dense,.floor-hit) .tank-fluid { display: none; }
+.tank-core { font-weight: 650; }
 .surrogate-pebble {
   display: inline-flex; align-items: center; gap: 5px; min-width: 0; max-width: 100%;
   padding: 3px 7px; font-size: 11px; line-height: 1.35; font-weight: 550; color: #27364b;

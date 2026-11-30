@@ -316,12 +316,11 @@
       return html;
     }).join('');
   }
-  function renderDocument(counts,pending) {
+  function renderDocument(counts,pending,coverages,sectionMetrics) {
     if(document.activeElement!==$('document-title'))$('document-title').value=state.title;
     if(document.activeElement!==$('instructions'))$('instructions').value=state.instructions;
     $('draft-state').textContent=pending.length?`${pending.length} pending changes`:'Accepted draft';
     const ranges = new Map(state.sections.map(s => [s.id, []]));
-    const coverages = D.unitCoverages(state);
     for (const unit of state.units) {
       const coverage = coverages[unit.id];
       if (coverage.status === 'present') ranges.get(coverage.sectionId).push({...coverage, id:unit.id, solid:unit.solid || unit.locked || unit.priority === 'required'});
@@ -334,7 +333,8 @@
       const changes=pending.filter(change=>change.sectionId===section.id), added=changes.filter(change=>change.type==='insert').length, removed=changes.length-added;
       const statusLine = changes.length && $('show-changes').checked
         ? `<p class="article-section-status">${added} addition${added===1?'':'s'} · ${removed} deletion${removed===1?'':'s'} pending</p>` : '';
-      return `<section class="article-section tank-tone-${index % 6}" data-preview-section="${section.id}"><div class="article-section-head"><h3>${escape(section.title||'Untitled section')}</h3><span class="section-stats">${counts.sections[section.id].working} / ${section.target} words</span></div>${statusLine}<div class="article-copy">${copies.get(section.id)||'<span class="article-empty">This section has no text yet.</span>'}</div></section>`;
+      const density = sectionMetrics[index]?.densityLabel;
+      return `<section class="article-section tank-tone-${index % 6}" data-preview-section="${section.id}"><div class="article-section-head"><h3>${escape(section.title||'Untitled section')}</h3><span class="section-stats">${counts.sections[section.id].working} / ${section.target} words${density ? ' · ' + escape(density) : ''}</span></div>${statusLine}<div class="article-copy">${copies.get(section.id)||'<span class="article-empty">This section has no text yet.</span>'}</div></section>`;
     }).join('');
     preview.scrollTop=scroll;
     $('sections').innerHTML=state.sections.map((section,index)=>`<section class="doc-section"><div class="section-heading"><input class="section-title" data-section-title="${section.id}" value="${escape(section.title)}" maxlength="120" aria-label="Section ${index+1} title"><span class="section-stats ${!D.targetStatus(section.target,counts.sections[section.id].working).met?'over':''}">${counts.sections[section.id].working} actual / ${section.target} target</span></div><div class="section-copy ${!section.text&&!D.workingText(state,section.id)?'empty-copy':''}">${copies.get(section.id)||'Your writing belongs here. Add a writing brief, edit text, or import a draft to begin.'}</div><div class="section-tools"><button data-edit="${section.id}">Edit text</button><button class="delete-section" data-remove="${section.id}" ${state.sections.length===1||section.locked?'disabled':''}>Remove section</button></div></section>`).join('');
@@ -409,9 +409,11 @@
   function render() {
     if(scope!=='all'&&!state.sections.some(s=>s.id===scope))scope='all';
     const pending=D.pending(state), scoped=availableChanges(pending);if(!scoped.some(isSelected))select(scoped[0]);
-    const counts=D.counts(state);renderBudget(counts);renderDocument(counts,pending);renderReview(counts,pending);renderShelf();renderActions();
+    const counts = D.counts(state), coverages = D.unitCoverages(state);
+    const sectionMetrics = surrogate ? state.sections.map(section => WordShiftSurrogateBar.measure(state, section, coverages, counts)) : [];
+    renderBudget(counts);renderDocument(counts,pending,coverages,sectionMetrics);renderReview(counts,pending);renderShelf();renderActions();
     canvas.render();
-    if (surrogate) surrogate.render(counts, pending);
+    if (surrogate) surrogate.render(counts, coverages, sectionMetrics);
   }
   function confirmAction(title,message,action) {
     $('confirm-title').textContent=title;$('confirm-message').textContent=message;$('confirm-action').onclick=()=>{action();$('confirm-dialog').close();};$('confirm-dialog').showModal();

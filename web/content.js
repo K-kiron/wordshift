@@ -50,6 +50,12 @@
       for (const text of [keepPhrase, ...variants, ...coverageNotes, ...omissions.map(entry => entry.text)]) total += text.length;
       if (total > maxTotal) throw new RangeError('All content units together can hold up to 300000 characters.');
       const result = { id: unit.id, sectionId: unit.sectionId, priority: unit.priority, locked, keepPhrase, level: unit.level, variants, coverageNotes, omissions };
+      if (unit.solid !== undefined && typeof unit.solid !== 'boolean') throw new TypeError('The solid core setting must be boolean.');
+      if (unit.solid && unit.sectionId !== null) result.solid = true;
+      if (unit.label !== undefined) {
+        if (typeof unit.label !== 'string' || unit.label.length > 120) throw new TypeError('Use a card label of up to 120 characters.');
+        result.label = unit.label;
+      }
       for (const key of ['anchor', 'beforeAnchor']) {
         if (!Object.hasOwn(unit, key)) continue;
         const quote = unit[key];
@@ -237,7 +243,7 @@
       if (patch.variants && unit.sectionId && patch.variants[unit.level] !== unit.variants[unit.level]) {
         throw new RangeError('Keep the packed wording at this level. Save another level and preview the resize.');
       }
-      for (const key of ['priority', 'variants', 'coverageNotes', 'keepPhrase', 'locked']) if (Object.hasOwn(patch, key)) unit[key] = patch[key];
+      for (const key of ['priority', 'variants', 'coverageNotes', 'keepPhrase', 'locked', 'solid']) if (Object.hasOwn(patch, key)) unit[key] = patch[key];
       return validate(state);
     }
 

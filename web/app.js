@@ -33,6 +33,10 @@
     previewRoot: $('article-preview'),
     getState: () => state,
     change,
+    startGesture: () => startGesture(false),
+    endGesture,
+    cancelGesture,
+    getRevision: () => revision,
     stageExchange,
     notify,
     highlight,
@@ -73,6 +77,7 @@
   const isSelected=c=>selected?.id===c.sectionId&&selected.index===c.index;
   function select(c){selected=c?{id:c.sectionId,index:c.index}:null;}
   function focusSelected() {
+    $('review-drawer').open = true;
     const card=selected&&$('change-review').querySelector(`[data-review-id="${selected.id}"][data-review-index="${selected.index}"]`);
     if(card){card.querySelector('button').focus({preventScroll:true});card.scrollIntoView({block:'nearest'});}
     else (state.draft?$('review-section'):$('undo')).focus({preventScroll:true});
@@ -82,6 +87,7 @@
       D.workingText(state, section.id) !== D.workingText(next, section.id)
     ).map(section => section.id));
     if (!change(() => next, {paint:false})) return false;
+    $('show-changes').checked = true;
     scope = 'all';
     select(D.pending(state).find(fragment => affected.has(fragment.sectionId)));
     render();
@@ -133,8 +139,13 @@
       if(request!==ticket||revision!==ticket.revision)return;
       const changedIds=new Set(result.sections.filter(section=>section.text!==D.workingText(state,section.id)).map(section=>section.id));
       const next=D.stage(state,result.sections);remember();state=next;revision++;request=null;save();
-      const pending=D.pending(state);scope='all';select(pending.find(change=>changedIds.has(change.sectionId))||pending[0]);render();
-      if(selected&&changedIds.has(selected.id))$('change-review').querySelector('.selected')?.scrollIntoView({block:'nearest'});
+      const pending=D.pending(state);scope='all';select(pending.find(change=>changedIds.has(change.sectionId))||pending[0]);
+      if (changedIds.size) $('show-changes').checked = true;
+      render();
+      if(selected&&changedIds.has(selected.id)){
+        $('review-drawer').open = true;
+        $('change-review').querySelector('.selected')?.scrollIntoView({block:'nearest'});
+      }
       const counts=D.counts(state);
       const unmet=state.sections.filter(section=>!D.targetStatus(section.target,counts.sections[section.id].working).met);
       status(`${unmet.length?`Target not reached in ${unmet.length} section${unmet.length===1?'':'s'}`:'Section targets reached'} · ${counts.working} actual / ${state.budget} target words. ${changedIds.size?'Review the generated preview below.':'No new wording returned. Existing suggestions remain available for review.'}`);
@@ -146,8 +157,29 @@
       if(error.name!=='AbortError')notify(error.message,true);
     } finally { if(request===ticket)request=null;renderActions(); }
   }
-  function startGesture(){if(!gesture)gesture=snapshot();}
-  function endGesture(){const changed=gesture&&JSON.stringify(gesture.state)!==JSON.stringify(state);if(changed)remember(gesture);gesture=null;renderActions();if(changed)autoRequest();}
+  function startGesture(requestRewrite = true) {
+    if (!gesture) gesture = {...snapshot(), requestRewrite: requestRewrite !== false};
+  }
+  function endGesture() {
+    if (!gesture) return;
+    const before = gesture;
+    gesture = null;
+    const changed = JSON.stringify(before.state) !== JSON.stringify(state);
+    if (changed) remember(before);
+    renderActions();
+    if (changed && before.requestRewrite) autoRequest();
+  }
+  function cancelGesture() {
+    if (!gesture) return;
+    const before = gesture;
+    gesture = null;
+    invalidate();
+    state = before.state;
+    scope = before.scope;
+    selected = before.selected;
+    save();
+    render();
+  }
   function numberInput(id,fn) {
     const input=$(id);
     const commit=()=>{if(input.value===''){render();return;}if(change(s=>fn(s,Number(input.value))))autoRequest();};
@@ -195,7 +227,10 @@
     const protectedSections=state.sections.filter(section=>section.locked);
     $('rewrite-protection').hidden=!protectedSections.length;
     $('rewrite-protection').textContent=protectedSections.length?`Locked: ${protectedSections.map(section=>`${section.title||'Untitled section'} (${counts.sections[section.id].working} actual / ${section.target} target)`).join(', ')}. Unlock these sections to change their targets or generate new wording.`:'';
-    document.querySelector('.usage').classList.toggle('over',!D.targetStatus(state.budget,counts.working).met||!!unmet.length);
+    const overBy = counts.working - state.budget;
+    $('header-budget-detail').textContent = overBy > 0 ? `${overBy}w over budget` : overBy < 0 ? `${-overBy}w available` : 'Within budget';
+    document.querySelector('.usage').classList.toggle('over', overBy > 0);
+    $('prepare-passages').hidden = state.units.length > 0 || !counts.working;
     let used=0;
     state.sections.forEach((section,i)=>{
       const others=state.sections.filter(s=>s.id!==section.id), held=others.filter(s=>s.locked).reduce((sum,s)=>sum+s.target,0), otherTotal=others.reduce((sum,s)=>sum+s.target,0);
@@ -247,19 +282,24 @@
     const parts = $('show-changes').checked ? WordShiftDiff.diff(section.text,current) : [{type:'equal',text:current}];
     let offset = 0, rangeIndex = 0;
     return parts.map((part, index) => {
-      function segment(text, unitId) {
+      function segment(text, span) {
         if (!text) return '';
-        if (part.type === 'equal' && !unitId) return escape(text);
+        const unitId = span?.id;
         const reviewable = part.type !== 'equal';
-        const classes = [reviewable && 'inline-review', unitId && 'article-unit', unitId && highlightedUnit === unitId && 'active-unit'].filter(Boolean).join(' ');
+        const classes = [reviewable && 'inline-review', unitId && 'article-unit', span?.solid && 'solid-unit', unitId && highlightedUnit === unitId && 'active-unit'].filter(Boolean).join(' ');
         const reviewAttrs = reviewable ? `data-select-section="${section.id}" data-select-part="${index}" aria-pressed="${selected?.id===section.id&&selected.index===index}"` : '';
         const unitAttrs = unitId ? `data-article-unit="${unitId}"` : '';
-        const attrs = `class="${classes}" ${reviewAttrs} ${unitAttrs} title="${reviewable ? 'Review this change' : 'Open content card'}"`;
+        let lineOffset = offset;
         return text.split(/(\r\n|\r|\n)/).map(line => {
+          const start = lineOffset;
+          lineOffset += line.length;
           if (!line || /^[\r\n]+$/.test(line)) return escape(line);
           const wording = escape(line);
-          const markup = part.type === 'equal' ? wording : part.type === 'insert' ? `<ins class="diff-added">${wording}</ins>` : `<del class="diff-removed">${wording}</del>`;
-          return `<button type="button" ${attrs}>${markup}</button>`;
+          const proseOffset = !unitId && part.type !== 'delete' ? `data-prose-offset="${start}"` : '';
+          if (!reviewable && !unitId) return `<span ${proseOffset}>${wording}</span>`;
+          if (!reviewable) return `<span role="button" tabindex="0" class="${classes}" ${unitAttrs} title="Inspect this passage or drag it into the bar">${wording}</span>`;
+          const markup = part.type === 'insert' ? `<ins class="diff-added">${wording}</ins>` : `<del class="diff-removed">${wording}</del>`;
+          return `<button type="button" class="${classes}" ${reviewAttrs} ${unitAttrs} ${proseOffset} title="Review this change">${markup}</button>`;
         }).join('');
       }
       if (part.type === 'delete') return segment(part.text);
@@ -270,27 +310,31 @@
         const range = ranges[rangeIndex];
         const inside = range && range.start <= offset;
         const stop = Math.min(end, inside ? range.end : range?.start ?? end);
-        html += segment(current.slice(offset, stop), inside ? range.id : null);
+        html += segment(current.slice(offset, stop), inside ? range : null);
         offset = stop;
       }
       return html;
     }).join('');
   }
-  function renderDocument(counts,pending) {
+  function renderDocument(counts,pending,coverages,sectionMetrics) {
     if(document.activeElement!==$('document-title'))$('document-title').value=state.title;
     if(document.activeElement!==$('instructions'))$('instructions').value=state.instructions;
     $('draft-state').textContent=pending.length?`${pending.length} pending changes`:'Accepted draft';
     const ranges = new Map(state.sections.map(s => [s.id, []]));
-    for (const [id, coverage] of Object.entries(D.unitCoverages(state))) {
-      if (coverage.status === 'present') ranges.get(coverage.sectionId).push({...coverage,id});
+    for (const unit of state.units) {
+      const coverage = coverages[unit.id];
+      if (coverage.status === 'present') ranges.get(coverage.sectionId).push({...coverage, id:unit.id, solid:unit.solid || unit.locked || unit.priority === 'required'});
     }
     for (const spans of ranges.values()) spans.sort((a,b) => a.start-b.start);
     const copies=new Map(state.sections.map(section=>[section.id,marked(section,ranges.get(section.id))])), preview=$('article-preview'), scroll=preview.scrollTop;
     const additions=pending.filter(change=>change.type==='insert').length, deletions=pending.length-additions;
     $('preview-summary').textContent=`${state.sections.length} section${state.sections.length===1?'':'s'} · ${counts.working} working / ${counts.accepted} accepted words · ${additions} pending addition${additions===1?'':'s'} · ${deletions} pending deletion${deletions===1?'':'s'}`;
-    preview.innerHTML=state.sections.map(section=>{
+    preview.innerHTML=state.sections.map((section,index)=>{
       const changes=pending.filter(change=>change.sectionId===section.id), added=changes.filter(change=>change.type==='insert').length, removed=changes.length-added;
-      return `<section class="article-section" data-preview-section="${section.id}"><div class="article-section-head"><h3>${escape(section.title||'Untitled section')}</h3><span class="section-stats ${!D.targetStatus(section.target,counts.sections[section.id].working).met?'over':''}">${counts.sections[section.id].working} / ${section.target} words</span></div><p class="article-section-status">${changes.length?`${added} addition${added===1?'':'s'} · ${removed} deletion${removed===1?'':'s'} pending`:'No pending changes'}</p><div class="article-copy">${copies.get(section.id)||'<span class="article-empty">This section has no text yet.</span>'}</div></section>`;
+      const statusLine = changes.length && $('show-changes').checked
+        ? `<p class="article-section-status">${added} addition${added===1?'':'s'} · ${removed} deletion${removed===1?'':'s'} pending</p>` : '';
+      const density = sectionMetrics[index]?.densityLabel;
+      return `<section class="article-section tank-tone-${index % 6}" data-preview-section="${section.id}"><div class="article-section-head"><h3>${escape(section.title||'Untitled section')}</h3><span class="section-stats">${counts.sections[section.id].working} / ${section.target} words${density ? ' · ' + escape(density) : ''}</span></div>${statusLine}<div class="article-copy">${copies.get(section.id)||'<span class="article-empty">This section has no text yet.</span>'}</div></section>`;
     }).join('');
     preview.scrollTop=scroll;
     $('sections').innerHTML=state.sections.map((section,index)=>`<section class="doc-section"><div class="section-heading"><input class="section-title" data-section-title="${section.id}" value="${escape(section.title)}" maxlength="120" aria-label="Section ${index+1} title"><span class="section-stats ${!D.targetStatus(section.target,counts.sections[section.id].working).met?'over':''}">${counts.sections[section.id].working} actual / ${section.target} target</span></div><div class="section-copy ${!section.text&&!D.workingText(state,section.id)?'empty-copy':''}">${copies.get(section.id)||'Your writing belongs here. Add a writing brief, edit text, or import a draft to begin.'}</div><div class="section-tools"><button data-edit="${section.id}">Edit text</button><button class="delete-section" data-remove="${section.id}" ${state.sections.length===1||section.locked?'disabled':''}>Remove section</button></div></section>`).join('');
@@ -306,8 +350,17 @@
       scope=button.dataset.selectSection;selected={id:scope,index:Number(button.dataset.selectPart)};render();focusSelected();
     });
     document.querySelectorAll('[data-article-unit]').forEach(mark => {
-      if (!mark.dataset.selectSection) mark.onclick = () => {
-        if (document.getSelection?.()?.type !== 'Range') canvas.select(mark.dataset.articleUnit);
+      if (mark.dataset.selectSection) return;
+      mark.onkeydown = event => {
+        if (event.key !== 'Enter' && event.key !== ' ') return;
+        event.preventDefault();
+        mark.click();
+      };
+      mark.onclick = () => {
+        if (document.getSelection?.()?.type !== 'Range') {
+          $('content-drawer').open = true;
+          canvas.select(mark.dataset.articleUnit);
+        }
       };
     });
   }
@@ -335,6 +388,7 @@
       button.onclick=()=>{
         const id=destination.value;
         if(!change(doc=>D.restore(doc,item.id,id),{paint:false}))return;
+        $('show-changes').checked = true;
         scope=id;select(null);render();focusSelected();
         notify('Restored to the preview. Review the addition and its effect on the section targets before accepting it.');
       };
@@ -342,6 +396,7 @@
     document.querySelectorAll('[data-shelf-remove]').forEach(button=>button.onclick=()=>{if(change(doc=>D.removeShelf(doc,button.dataset.shelfRemove)))$('shelf-summary').focus();});
   }
   function renderActions() {
+    $('load-manuscript-demo').textContent = state.title === WordShiftManuscriptDemo.title ? 'Reset example' : 'Load example';
     $('undo').disabled=!history.length;$('cancel-rewrite').hidden=!request;$('rewrite').disabled=!!request;$('rewrite').textContent=request?'Writing to targets…':'Generate to targets ↗';
     $('connection-label').textContent=connection.configured?connection.model:'Connect a model';$('connection-dot').textContent=connection.configured?'●':'○';$('connection-open').classList.toggle('ready',connection.configured);
     $('provider-footer').textContent=connection.configured?`Model: ${connection.model} · ${new URL(connection.baseUrl).host}`:'No model connected';
@@ -354,9 +409,11 @@
   function render() {
     if(scope!=='all'&&!state.sections.some(s=>s.id===scope))scope='all';
     const pending=D.pending(state), scoped=availableChanges(pending);if(!scoped.some(isSelected))select(scoped[0]);
-    const counts=D.counts(state);renderBudget(counts);renderDocument(counts,pending);renderReview(counts,pending);renderShelf();renderActions();
+    const counts = D.counts(state), coverages = D.unitCoverages(state);
+    const sectionMetrics = surrogate ? state.sections.map(section => WordShiftSurrogateBar.measure(state, section, coverages, counts)) : [];
+    renderBudget(counts);renderDocument(counts,pending,coverages,sectionMetrics);renderReview(counts,pending);renderShelf();renderActions();
     canvas.render();
-    if (surrogate) surrogate.render(counts, pending);
+    if (surrogate) surrogate.render(counts, coverages, sectionMetrics);
   }
   function confirmAction(title,message,action) {
     $('confirm-title').textContent=title;$('confirm-message').textContent=message;$('confirm-action').onclick=()=>{action();$('confirm-dialog').close();};$('confirm-dialog').showModal();
@@ -416,7 +473,12 @@
   $('capture-passage').onclick = () => {
     if (!passage) return;
     const {sectionId, text} = passage;
+    $('content-drawer').open = true;
     canvas.capture(sectionId, text);
+  };
+  $('prepare-passages').onclick = () => {
+    const changed = change(doc => WordShiftPassages.prepare(doc, D));
+    notify(changed ? 'The manuscript’s identifiable sentences are ready to drag.' : 'Select a unique passage in the manuscript to make a card.');
   };
   $('review-section').onchange=()=>{scope=$('review-section').value;select(null);render();};
   for(const [id,step] of [['review-prev',-1],['review-next',1]])$(id).onclick=()=>{const pending=availableChanges(),index=pending.findIndex(isSelected),next=pending[index+step];if(next){select(next);render();focusSelected();}};
@@ -457,7 +519,8 @@
       if(projectFile)parsed=JSON.parse(trimmed);
       else if(trimmed.startsWith('{')){try{parsed=JSON.parse(trimmed);}catch{if(/"version"\s*:/.test(trimmed))throw new Error('This project file is not valid JSON.');}}
       const isProject=parsed&&typeof parsed==='object'&&('version' in parsed||'sections' in parsed);
-      const next=projectFile||isProject?D.validate(parsed):D.importText(text);
+      let next=projectFile||isProject?D.validate(parsed):D.importText(text);
+      if (!projectFile && !isProject && $('import-cards').checked) next=WordShiftPassages.prepare(next, D);
       canvas.reset();
       if (surrogate) surrogate.reset();
       recovery=null;$('storage-notice').hidden=true;$('recovery').hidden=true;
@@ -472,9 +535,22 @@
     $('export-dialog').close();
   });
   $('new-document').onclick=()=>confirmAction('Start a new document?','The saved workspace on this browser will be replaced. Export a project first to keep a permanent copy. Undo is available until you refresh.',()=>{canvas.reset();if (surrogate) surrogate.reset();recovery=null;$('storage-notice').hidden=true;$('recovery').hidden=true;if(!change(()=>D.create()))save();scope='all';select(null);render();});
+  $('load-manuscript-demo').onclick = () => confirmAction('Load the grant example?',
+    'Open the three-section example at 228 words with a 180-word limit. Undo restores your current manuscript during this session.', () => {
+      canvas.reset();
+      surrogate?.reset();
+      change(() => WordShiftManuscriptDemo.create(D));
+      $('show-changes').checked = false;
+      scope = 'all';
+      select(null);
+      render();
+    });
   $('notice-dismiss').onclick=()=>$('notice').hidden=true;
   $('recovery').onclick=()=>download(recovery,'wordshift-recovery.json','application/json');
-  try {const saved=localStorage.getItem(STORAGE);if(saved)state=D.validate(JSON.parse(saved));}
+  try {
+    const saved = localStorage.getItem(STORAGE);
+    state = saved === null ? WordShiftManuscriptDemo.create(D) : D.validate(JSON.parse(saved));
+  }
   catch {try{recovery=localStorage.getItem(STORAGE);}catch{}$('storage-message').textContent='The saved workspace could not be opened. Download its recovery copy before starting again.';$('storage-notice').hidden=false;$('recovery').hidden=!recovery;}
   try{$('auto-rewrite').checked=JSON.parse(localStorage.getItem(PREFS)||'{}').autoRewrite===true;}catch{}
   render();

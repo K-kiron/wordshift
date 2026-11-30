@@ -93,6 +93,7 @@ const response = (data, ok = true) => ({ ok, status: ok ? 200 : 502, json: async
 async function launch(storage = new Map()) {
   const document = new Element('document');
   document.innerHTML = fs.readFileSync(path.join(__dirname, '../web/index.html'), 'utf8');
+  document.body = document.querySelector('body');
   document.getElementById = id => document.querySelector(`[id="${id}"]`);
   document.createElement = tag => new Element(tag);
   const requests = [], exports = [], timers = new Map();
@@ -130,7 +131,11 @@ async function launch(storage = new Map()) {
     document.querySelector('[data-export="project"]').click();
     return JSON.parse(exports.at(-1));
   };
-  const importText = text => { get('import-text').value = text; return get('import-form').fire('submit'); };
+  const importText = (text, {cards = true} = {}) => {
+    get('import-cards').checked = cards;
+    get('import-text').value = text;
+    return get('import-form').fire('submit');
+  };
   const edit = text => {
     document.querySelector('[data-edit="section-1"]').click();
     get('edit-text').value = text;
@@ -153,7 +158,7 @@ async function launch(storage = new Map()) {
 
 async function populated() {
   const app = await launch();
-  app.importText('# My research\nCafé evidence supports this claim.\n\n## Findings\n独自の原稿を保存します。');
+  app.importText('# My research\nCafé evidence supports this claim.\n\n## Findings\n独自の原稿を保存します。', {cards:false});
   await app.configure();
   return app;
 }
@@ -168,8 +173,59 @@ async function previewFixture() {
     { id: 'section-1', text: 'Opening unchanged. revised insight. Closing unchanged.' },
     { id: 'section-2', text: 'Methods unchanged. updated analysis. Results unchanged.' }
   ]);
-  return launch(new Map([[STORAGE, JSON.stringify(state)]]));
+  const app = await launch(new Map([[STORAGE, JSON.stringify(state)]]));
+  app.get('show-changes').checked = true;
+  app.get('show-changes').fire('change');
+  return app;
 }
+
+function launchBlank() {
+  const D = require('../web/document.js');
+  return launch(new Map([[STORAGE, D.serialize(D.create())]]));
+}
+
+test('first visit opens the grant manuscript, while a saved project takes precedence and example loading is undoable', async () => {
+  const app = await launch();
+  assert.equal(app.get('working-count').textContent, '228 / 180');
+  assert.equal(app.get('show-changes').checked, false);
+  assert.equal(app.project().units.length, 10);
+  app.importText('# Results\nIn order to compare rooms, we used two maps. Results were uncertain.');
+  const saved = app.project();
+  assert.equal(saved.units.length, 2);
+  const fresh = await launch(app.storage);
+  assert.deepEqual(fresh.project(), saved);
+  fresh.get('load-manuscript-demo').click();
+  assert.deepEqual(fresh.project(), saved);
+  fresh.get('confirm-action').click();
+  assert.equal(fresh.get('header-budget-detail').textContent, '48w over budget');
+  fresh.get('undo').click();
+  assert.deepEqual(fresh.project(), saved);
+});
+
+test('sentence preparation leaves original prose intact, and model rewrites can re-anchor imported cards', async () => {
+  const app = await launchBlank(), D = require('../web/document.js');
+  const source = 'In order to find a room, we tested two methods. The result was not significant.';
+  app.importText(source, {cards:false});
+  assert.equal(app.project().units.length, 0);
+  app.get('prepare-passages').click();
+  const before = app.project(), [first, second] = before.units;
+  assert.equal(before.sections[0].text, source);
+  assert.ok(first.variants.includes('To find a room, we tested two methods.'));
+  assert.equal(second.variants.filter(Boolean).length, 1);
+  await app.configure();
+  const revised = 'We tested two room-finding methods.';
+  app.respond(async options => {
+    const [section] = JSON.parse(options.body).sections;
+    assert.deepEqual(section.constraints.cards.map(c => c.id), [first.id, second.id]);
+    return response({sections:[{id:section.id, text:revised+' '+second.variants[3], anchors:[
+      {id:first.id, text:revised}, {id:second.id, text:second.variants[3]}
+    ]}]});
+  });
+  await app.get('rewrite').click();
+  assert.equal(D.unitCoverage(app.project(), first.id).text, revised);
+  assert.equal(app.project().sections[0].text, source);
+  assert.equal(app.get('review-drawer').open, true);
+});
 
 function articleSection(app, id) {
   assert.ok(app.get('article-preview'), 'the full article has its own preview');
@@ -334,6 +390,7 @@ test('full article headings and pending prose render hostile markup as text', as
   source.sections[0].text = '<img src=x onerror=alert(1)> Original sentence.';
   const state = D.stage(source, [{ id: 'section-1', text: '<script>alert(1)</script> Revised sentence.' }]);
   const app = await launch(new Map([[STORAGE, JSON.stringify(state)]])), preview = app.get('article-preview');
+  app.get('show-changes').checked = true; app.get('show-changes').fire('change');
   assert.equal(preview.querySelector('script'), null);
   assert.equal(preview.querySelector('img'), null);
   assert.ok(preview.textContent.includes('<script>Heading</script>'));
@@ -501,7 +558,7 @@ test('shelf renders prose safely and disables restore while every destination is
 
 test('range gestures cannot make Undo discard intervening prose', async () => {
   for (const end of ['pointerup', 'pointercancel', 'blur', 'unrelated-edit']) {
-    const app = await launch(), range = app.get('total-range');
+    const app = await launchBlank(), range = app.get('total-range');
     range.fire('pointerdown');
     if (end !== 'unrelated-edit') range.fire(end);
     app.edit('Manual writing must survive budget Undo.');
@@ -510,7 +567,7 @@ test('range gestures cannot make Undo discard intervening prose', async () => {
     assert.equal(app.project().budget, 500, end);
     assert.equal(app.project().sections[0].text, 'Manual writing must survive budget Undo.', end);
   }
-  const app = await launch(), range = app.get('total-range');
+  const app = await launchBlank(), range = app.get('total-range');
   range.value = '600'; range.fire('input');
   app.edit('An edit before the range change event.');
   range.value = '700'; range.fire('input'); range.fire('change');
@@ -600,12 +657,13 @@ test('connection saves are serialized while a response is pending', async () => 
 
 test('import cannot submit the previous text while a selected file is loading', async () => {
   const app = await launch(), input = app.get('import-file');
+  const before = app.project();
   app.get('import-text').value = 'Previous text';
   let complete;
   input.files = [{ name: 'next.md', size: 30, text: () => new Promise(resolve => { complete = resolve; }) }];
   const reading = input.fire('change');
   app.get('import-form').fire('submit');
-  assert.equal(app.project().sections[0].text, '');
+  assert.deepEqual(app.project(), before);
   assert.match(app.get('import-message').textContent, /finish loading/);
   complete('Selected file text'); await reading;
   app.get('import-form').fire('submit');
@@ -736,7 +794,7 @@ test('unlocking beside a slider enables the next target rewrite without acceptin
 test('both below-target and above-target previews report the deviation and remain editorially acceptable', async () => {
   for (const words of [80, 120]) {
     const app = await launch();
-    app.importText('source '.repeat(100)); await app.configure();
+    app.importText('source '.repeat(100), {cards:false}); await app.configure();
     app.respond(async () => response({ sections: [{ id: 'section-1', text: 'draft '.repeat(words) }] }));
     await app.get('rewrite').click();
     assert.match(app.get('budget-status').textContent, new RegExp(`20 ${words < 100 ? 'below' : 'above'} target`));
@@ -750,7 +808,7 @@ test('both below-target and above-target previews report the deviation and remai
 
 test('matching the total still exposes incorrect section proportions and protected target gaps', async () => {
   const app = await launch();
-  app.importText('# Background\n' + 'background '.repeat(50) + '\n# Methods\n' + 'method '.repeat(50));
+  app.importText('# Background\n' + 'background '.repeat(50) + '\n# Methods\n' + 'method '.repeat(50), {cards:false});
   await app.configure();
   app.respond(async () => response({ sections: [{ id: 'section-1', text: 'background '.repeat(90) }, { id: 'section-2', text: 'method '.repeat(10) }] }));
   await app.get('rewrite').click();
@@ -792,7 +850,7 @@ test('a custom empty Conclusion section gets a positive target and generates fro
 });
 
 test('a blank draft requires source or an explicit writing brief before model generation', async () => {
-  const app = await launch(); await app.configure();
+  const app = await launchBlank(); await app.configure();
   await app.get('rewrite').click();
   assert.equal(app.requests.filter(r => r.url === '/api/rewrite').length, 0);
   assert.match(app.get('rewrite-status').textContent, /source text or.*writing brief/i);

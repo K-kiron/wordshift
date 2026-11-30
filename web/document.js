@@ -1,6 +1,7 @@
 (function (root) {
   'use strict';
   const review = root.WordShiftReview || (typeof module !== 'undefined' && module.exports ? require('./review.js') : null);
+  const content = root.WordShiftContent || (typeof module !== 'undefined' && module.exports ? require('./content.js') : null);
   const segmenter = new Intl.Segmenter(undefined, { granularity: 'word' });
   const LIMITS = { sections: 12, characters: 300000, budget: 20000, shelf: 200, shelfCharacters: 300000 };
 
@@ -26,7 +27,7 @@
     return { target, actual, tolerance, met: target === 0 ? actual === 0 : actual > 0 && Math.abs(actual - target) <= tolerance, deviation: actual - target };
   }
   function create() {
-    return { version: 1, title: 'Untitled document', instructions: '', budget: 500, mode: 'fixed', sections: [{ id: 'section-1', title: 'Draft', text: '', target: 500, locked: false, kept: false }], draft: null, shelf: [] };
+    return { version: 1, title: 'Untitled document', instructions: '', budget: 500, mode: 'fixed', sections: [{ id: 'section-1', title: 'Draft', text: '', target: 500, locked: false, kept: false }], draft: null, shelf: [], units: [] };
   }
   function validate(raw) {
     object(raw);
@@ -71,6 +72,7 @@
       });
       if (state.shelf.reduce((sum, item) => sum + item.text.length, 0) > LIMITS.shelfCharacters) throw new RangeError('The shelf can hold at most 300000 characters. Remove a shelf item before saving more.');
     }
+    state.units = content.validateUnits(raw.units, ids);
     return state;
   }
   function sectionFor(state, id) {
@@ -166,14 +168,89 @@
     if (text !== sectionFor(state, id).text) sections.push({ id, text });
     state.draft = sections.length ? { sections } : null;
   }
+  function uniqueStart(text, quote) {
+    if (!quote) return -1;
+    const start = text.indexOf(quote);
+    return start >= 0 && start === text.lastIndexOf(quote) ? start : -1;
+  }
+  function bindRewrite(state, item, plan) {
+    const { text } = item, spans = [];
+    let position = 0;
+    for (const wording of plan.keep) {
+      const start = uniqueStart(text, wording);
+      if (start < position) throw new RangeError('The rewrite changed, repeated or reordered locked wording.');
+      position = start + wording.length;
+      spans.push({ start, end: position });
+    }
+    if (plan.omit.some(wording => text.includes(wording))) throw new RangeError('The rewrite restored wording omitted from this section.');
+    const supplied = item.anchors !== undefined, anchors = new Map();
+    if (supplied) {
+      if (!Array.isArray(item.anchors) || item.anchors.length !== plan.cards.length) throw new TypeError('The rewrite returned incomplete card evidence.');
+      for (const entry of item.anchors) {
+        object(entry);
+        if (anchors.has(entry.id) || typeof entry.text !== 'string' || entry.text.length > 12000 ||
+            (entry.text && !entry.text.trim())) throw new TypeError('The rewrite returned invalid card evidence.');
+        anchors.set(entry.id, entry.text);
+      }
+    }
+    for (const card of plan.cards) {
+      const quote = supplied ? anchors.get(card.id) : card.wording;
+      if (quote === undefined || (!quote && (!supplied || card.priority === 'required' || card.keepPhrase)) ||
+          (!supplied && card.priority === 'required' && quote !== card.source)) {
+        throw new RangeError('The rewrite is missing evidence for a packed content card.');
+      }
+      if (quote) {
+        const start = uniqueStart(text, quote), end = start + quote.length;
+        if (start < 0 || spans.some(span => start < span.end && span.start < end)) throw new RangeError('The rewrite did not identify a unique passage for a packed content card.');
+        if (card.keepPhrase && !quote.includes(card.keepPhrase)) throw new RangeError('The rewrite changed a protected phrase.');
+        spans.push({ start, end });
+      }
+      const unit = state.units.find(candidate => candidate.id === card.id);
+      // Keep the accepted binding through successive generations until the writer reviews them.
+      if (!Object.hasOwn(unit, 'beforeAnchor')) unit.beforeAnchor = unit.anchor ?? card.source;
+      unit.anchor = quote;
+      if (text === sectionFor(state, item.id).text) finishBinding(unit, quote);
+    }
+  }
+  function finishBinding(unit, quote) {
+    if (quote === unit.variants[unit.level]) delete unit.anchor;
+    else unit.anchor = quote;
+    delete unit.beforeAnchor;
+    delete unit.beforeLevel;
+  }
+  function reviewBindings(state, section, working, action) {
+    for (const unit of state.units) {
+      if (unit.sectionId !== section.id || !Object.hasOwn(unit, 'beforeAnchor')) continue;
+      const proposed = unit.anchor ?? unit.variants[unit.level], accepted = unit.beforeAnchor;
+      if (action === 'accept') finishBinding(unit, proposed);
+      else if (action === 'reject') {
+        // A rejected manual resize restores the previous level's passage; let the writer reconnect it.
+        if (!accepted || unit.beforeLevel === undefined || unit.beforeLevel === unit.level) finishBinding(unit, accepted);
+      } else {
+        // Individual review decisions can leave either known passage in the working or accepted text.
+        // If a writer creates a third wording, it needs new evidence before it can be highlighted.
+        const onSide = (text, preferred, other) => uniqueStart(text, preferred) >= 0 ? preferred :
+          uniqueStart(text, other) >= 0 ? other : preferred;
+        unit.anchor = onSide(working, proposed, accepted);
+        unit.beforeAnchor = onSide(section.text, accepted, proposed);
+        if (unit.locked && (uniqueStart(working, unit.anchor) < 0 || uniqueStart(section.text, unit.beforeAnchor) < 0)) {
+          throw new RangeError('This individual change splits locked wording. Use Accept all or Reject all, or unlock the card to review it in parts.');
+        }
+        if (working === section.text) finishBinding(unit, unit.anchor);
+      }
+    }
+  }
   function stage(raw, proposedSections) {
     const state = validate(raw), editable = state.sections.filter(section => !section.locked);
     if (!Array.isArray(proposedSections) || proposedSections.length !== editable.length) throw new TypeError('Rewrite must contain every unlocked section exactly once.');
     const ids = new Set(editable.map(section => section.id));
+    const constraints = api.contentConstraints(state);
     for (const item of proposedSections) {
       object(item);
       if (!ids.delete(item.id)) throw new TypeError('Rewrite contains a duplicate, unknown, or protected section.');
-      proposal(state, item.id, string(item.text, 'Rewrite text', LIMITS.characters));
+      const text = string(item.text, 'Rewrite text', LIMITS.characters);
+      bindRewrite(state, item, constraints[item.id]);
+      proposal(state, item.id, text);
     }
     return validate(state);
   }
@@ -183,6 +260,7 @@
     const result = review.decide(section.text, textFor(state, section), index, decision);
     if ((fragment.type === 'delete' && decision === 'accept') || (fragment.type === 'insert' && decision === 'reject')) shelve(state, section, fragment.text);
     section.text = result.before;
+    reviewBindings(state, section, result.after);
     proposal(state, id, result.after);
     return validate(state);
   }
@@ -191,6 +269,11 @@
     for (const section of state.sections) {
       for (const fragment of review.changes(section.text, textFor(state, section))) if (fragment.type === 'delete') shelve(state, section, fragment.text);
       section.text = textFor(state, section);
+      reviewBindings(state, section, section.text, 'accept');
+    }
+    for (const unit of state.units.filter(unit => !unit.sectionId)) {
+      delete unit.beforeAnchor;
+      delete unit.beforeLevel;
     }
     state.draft = null;
     return validate(state);
@@ -199,6 +282,7 @@
     const state = validate(raw);
     for (const proposal of state.draft?.sections || []) {
       const section = sectionFor(state, proposal.id);
+      reviewBindings(state, section, section.text, 'reject');
       for (const fragment of review.changes(section.text, proposal.text)) if (fragment.type === 'insert') shelve(state, section, fragment.text);
     }
     state.draft = null;
@@ -229,6 +313,7 @@
   function setText(raw, id, text) {
     const state = validate(raw), section = sectionFor(state, id);
     section.text = string(text, 'Section text', LIMITS.characters);
+    reviewBindings(state, section, text);
     proposal(state, id, text);
     return validate(state);
   }
@@ -257,6 +342,17 @@
     const state = validate(raw), section = sectionFor(state, id);
     if (state.sections.length === 1) throw new RangeError('The last section cannot be removed.');
     if (section.locked) throw new RangeError('Unlock this section before removing it.');
+    if (state.units.some(unit => unit.sectionId === id && unit.locked)) throw new RangeError('Unlock the content units in this section before removing it.');
+    if (state.units.some(unit => unit.sectionId === id && unit.priority === 'required')) throw new RangeError('Move required content to another section before removing this one.');
+    for (const unit of state.units) {
+      if (unit.sectionId === id) {
+        unit.sectionId = null;
+        delete unit.beforeAnchor;
+        delete unit.beforeLevel;
+        if (!unit.anchor) delete unit.anchor;
+      }
+      unit.omissions = unit.omissions.filter(entry => entry.sectionId !== id);
+    }
     state.sections = state.sections.filter(item => item.id !== id);
     const others = state.sections.filter(item => !item.locked);
     distribute(others, others.reduce((sum, item) => sum + item.target, 0) + section.target);
@@ -283,6 +379,7 @@
   function serialize(raw) { return JSON.stringify(validate(raw), null, 2); }
 
   const api = { create, validate, count, targetStatus, counts, workingText, pending, setBudget, allocate, transfer, setMode, updateMeta, updateSection, stage, decide, acceptAll, rejectAll, setText, importText, addSection, removeSection, serialize, restore, removeShelf };
+  Object.assign(api, content.buildApi({ validate, textFor, sectionFor, proposal, count }));
   root.WordShiftDocument = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
 })(typeof globalThis !== 'undefined' ? globalThis : window);

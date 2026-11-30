@@ -4,12 +4,13 @@ const http = require('node:http');
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const crypto = require('node:crypto');
-const { ProviderError, validateConnection, publicConnection, validateRewrite, rewrite, testConnection } = require('./lib/provider.cjs');
+const { ProviderError, validateConnection, publicConnection, rewrite, contentVariants, testConnection } = require('./lib/provider.cjs');
 
 const STATIC_FILES = new Map([
   ['/', ['web/index.html', 'text/html; charset=utf-8']],
-  ...['app.js', 'document.js', 'diff.js', 'review.js'].map(name => [`/${name}`, [`web/${name}`, 'text/javascript; charset=utf-8']]),
+  ...['app.js', 'document.js', 'diff.js', 'review.js', 'content.js', 'exchange-plans.js', 'content-ui.js'].map(name => [`/${name}`, [`web/${name}`, 'text/javascript; charset=utf-8']]),
   ['/style.css', ['web/style.css', 'text/css; charset=utf-8']],
+  ['/content.css', ['web/content.css', 'text/css; charset=utf-8']],
   ['/demo/', ['demo/dist/index.html', 'text/html; charset=utf-8']],
   ...['app.js', 'model.js', 'diff.js', 'review.js', 'presets.js'].map(name => [`/demo/${name}`, [`demo/dist/${name}`, 'text/javascript; charset=utf-8']]),
   ['/demo/style.css', ['demo/dist/style.css', 'text/css; charset=utf-8']]
@@ -21,7 +22,7 @@ function json(res, status, value) {
   res.end(JSON.stringify(value));
 }
 
-function readJson(req) {
+function readJson(req, maxBytes = 2 * 1024 * 1024) {
   return new Promise((resolve, reject) => {
     if (!/^application\/json(?:\s*;|$)/i.test(req.headers['content-type'] || '')) {
       reject(new ProviderError('invalid_content_type', 'Send JSON using Content-Type: application/json.', 415));
@@ -32,13 +33,13 @@ function readJson(req) {
     const chunks = [];
     req.on('data', chunk => {
       size += chunk.length;
-      if (size > 2 * 1024 * 1024) {
+      if (size > maxBytes) {
         reject(new ProviderError('request_too_large', 'The request exceeds the allowed size.', 413));
         chunks.length = 0;
       } else chunks.push(chunk);
     });
     req.on('end', () => {
-      if (size > 2 * 1024 * 1024) return;
+      if (size > maxBytes) return;
       try { resolve(JSON.parse(Buffer.concat(chunks).toString('utf8'))); }
       catch { reject(new ProviderError('invalid_json', 'The request body is not valid JSON.')); }
     });
@@ -103,10 +104,13 @@ function createServer({ rootDir = __dirname, providerTimeoutMs = 300000 } = {}) 
           json(res, 200, await testConnection(candidate, options));
           return;
         }
-        if (req.method === 'POST' && pathname === '/api/rewrite') {
-          if (!connection) throw new ProviderError('connection_required', 'Connect a model before rewriting or testing.', 409);
+        if (req.method === 'POST' && (pathname === '/api/rewrite' || pathname === '/api/content-variants')) {
+          if (!connection) throw new ProviderError('connection_required', 'Connect a model before requesting suggestions.', 409);
           const activeConnection = connection;
-          const result = await rewrite(activeConnection, validateRewrite(await readJson(req)), options);
+          const generate = pathname === '/api/rewrite' ? rewrite : contentVariants;
+          // A rewrite can include the document, authored card information and current excerpts.
+          const maxBytes = (generate === rewrite ? 8 : 2) * 1024 * 1024;
+          const result = await generate(activeConnection, await readJson(req, maxBytes), options);
           json(res, 200, result);
           return;
         }

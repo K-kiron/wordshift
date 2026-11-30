@@ -128,7 +128,7 @@ assert.equal(doc.updateMeta(initial, { title: 'Renamed', instructions: 'Keep exa
 assert.deepEqual(doc.counts(initial), { accepted: 0, working: 0, sections: { 'section-1': { accepted: 0, working: 0 } } });
 
 const browser = vm.createContext({ Intl });
-for (const filename of ['diff.js', 'review.js', 'document.js']) vm.runInContext(fs.readFileSync(require.resolve(`../web/${filename}`), 'utf8'), browser);
+for (const filename of ['diff.js', 'review.js', 'content.js', 'document.js']) vm.runInContext(fs.readFileSync(require.resolve(`../web/${filename}`), 'utf8'), browser);
 assert.equal(browser.WordShiftDocument.create().version, 1);
 assert.equal(browser.WordShiftDocument.count('Unicode café 你好'), 3);
 console.log('Document state checks passed.');

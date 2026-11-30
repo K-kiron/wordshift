@@ -842,3 +842,169 @@ test('a large exported project can be read back through the file picker with bot
   imported.get('import-form').fire('submit');
   assert.deepEqual(imported.project(), D.validate(state));
 });
+
+test('a funded exchange stages both sides, links the packed addition to review, and survives reload', async () => {
+  const D = require('../web/document.js');
+  const original = 'A careful pilot used a larger sample.';
+  const compact = 'A careful pilot.';
+  const addition = 'Tasks were counterbalanced.';
+  let state = D.importText('# Background\n' + original + '\n# Method\nTwo groups.');
+  state = D.addUnit(state, {sectionId:'section-1', text:original, priority:'required'});
+  state = D.updateUnit(state, 'unit-1', {variants:[compact, '', '', original], keepPhrase:'careful'});
+  const app = await launch(new Map([[STORAGE, D.serialize(state)]]));
+  app.get('content-note').click();
+  app.get('content-note-text').value = addition;
+  app.get('content-note-form').fire('submit');
+  app.get('content-destination').value = 'section-2';
+  app.get('content-destination').fire('change');
+  app.get('content-preview').click();
+  assert.equal(app.get('content-stage').disabled, true);
+  const donor = app.get('donor-unit-1');
+  assert.doesNotMatch(donor.innerHTML, /Move to inventory/);
+  donor.value = '0';
+  donor.fire('change');
+  assert.equal(app.get('content-stage').disabled, false);
+  assert.ok(app.get('content-prose').textContent.includes(addition));
+  app.get('content-stage').click();
+  const staged = app.project();
+  assert.deepEqual(staged.sections, state.sections);
+  assert.equal(D.workingText(staged, 'section-1').trim(), compact);
+  assert.ok(D.workingText(staged, 'section-2').includes(addition));
+  const inserted = articleSection(app, 'section-2').querySelector('[data-article-unit="unit-2"][data-select-section]');
+  inserted.click();
+  assert.equal(app.get('review-section').value, 'section-2');
+  assert.equal(app.get('change-review').querySelector('.selected').dataset.reviewIndex, inserted.dataset.selectPart);
+  assert.equal(app.document.querySelector('[data-content-card="unit-2"]').attributes['aria-pressed'], 'true');
+  app.get('accept-all').click();
+  const reopened = await launch(app.storage);
+  const accepted = reopened.project();
+  assert.equal(accepted.draft, null);
+  assert.equal(accepted.sections[0].text.trim(), compact);
+  assert.equal(accepted.units[0].keepPhrase, 'careful');
+  await reopened.configure();
+  const pilot = 'The pilot was careful.';
+  const method = 'The groups completed tasks in counterbalanced order.';
+  reopened.respond(async () => response({ sections: [
+    { id: 'section-1', text: pilot, anchors: [{id:'unit-1', text:pilot}] },
+    { id: 'section-2', text: method, anchors: [{id:'unit-2', text:method}] }
+  ] }));
+  await reopened.get('rewrite').click();
+  const request = JSON.parse(reopened.requests.find(req => req.url === '/api/rewrite').body);
+  assert.deepEqual(request.sections.map(s => s.constraints.keep), [[], []]);
+  assert.deepEqual(request.sections[0].constraints.cards, [
+    {id:'unit-1', wording:compact, source:compact, priority:'required', keepPhrase:'careful'}
+  ]);
+  assert.deepEqual(request.sections[1].constraints.cards, [
+    {id:'unit-2', wording:addition, source:addition, priority:'flexible', keepPhrase:''}
+  ]);
+  assert.equal(reopened.project().sections[0].text, accepted.sections[0].text);
+  const card = reopened.document.querySelector('[data-content-card="unit-2"]');
+  card.click();
+  assert.equal(reopened.get('content-wording').textContent, method);
+  assert.ok(articleSection(reopened, 'section-2').querySelector('[data-article-unit="unit-2"]'));
+  reopened.get('accept-all').click();
+  const reviewed = await launch(reopened.storage);
+  const next = D.contentConstraints(reviewed.project())['section-2'].cards[0];
+  assert.equal(next.wording, method);
+  assert.equal(next.source, addition);
+  const shelved = D.acceptAll(D.applyContent(reviewed.project(), [{id:'unit-2', sectionId:null}]));
+  const inventory = await launch(new Map([[STORAGE, D.serialize(shelved)]]));
+  inventory.document.querySelector('[data-content-card="unit-2"]').click();
+  assert.equal(inventory.get('content-wording').textContent, method);
+  inventory.get('content-destination').value = 'section-1';
+  inventory.get('content-destination').fire('change');
+  inventory.get('content-preview').click();
+  assert.ok(inventory.get('content-prose').textContent.includes(method));
+});
+
+test('a flexible card omitted to meet its target can be restored from its inspector', async () => {
+  const D = require('../web/document.js');
+  const detail = 'Readers compared floors and seat counts.';
+  let state = D.importText('# Background\nOn mobile. ' + detail);
+  state = D.addUnit(state, {sectionId:'section-1', text:detail});
+  const app = await launch(new Map([[STORAGE, D.serialize(state)]]));
+  await app.configure();
+  app.respond(async () => response({ sections: [
+    {id:'section-1', text:'On mobile.', anchors:[{id:'unit-1', text:''}]}
+  ] }));
+  await app.get('rewrite').click();
+  app.document.querySelector('[data-content-card="unit-1"]').click();
+  assert.equal(D.unitCoverage(app.project(), 'unit-1').status, 'omitted');
+  app.get('accept-all').click();
+  app.get('content-repack').click();
+  assert.ok(app.get('content-prose').textContent.includes(detail));
+  app.get('content-stage').click();
+  assert.equal(D.unitCoverage(app.project(), 'unit-1').text, detail);
+  assert.equal(app.project().sections[0].text, 'On mobile.');
+});
+
+test('Content Exchange opens from the workspace and funds a new inventory note across sections', async () => {
+  const D = require('../web/document.js');
+  const background = 'Students looked for a study room near their next class.';
+  const detail = 'Everyone tried both layouts.';
+  let state = D.importText('# Background\n' + background + '\n# Methods\nWe observed the task.');
+  state = D.addUnit(state, { sectionId:'section-1', text:background });
+  state = D.updateUnit(state, 'unit-1', { variants:['Students searched.', '', '', background] });
+  const app = await launch(new Map([[STORAGE, D.serialize(state)]]));
+  app.get('content-exchange').click();
+  app.get('content-exchange-add-note').click();
+  app.get('content-note-text').value = detail;
+  app.get('content-note-form').fire('submit');
+  app.get('content-exchange-destination').value = 'section-2';
+  app.get('content-exchange-destination').fire('change');
+  assert.equal(app.get('content-stage').disabled, true);
+  const funding = app.document.querySelector('[data-content-funding]');
+  assert.ok(funding);
+  funding.click();
+  assert.equal(app.get('content-stage').disabled, false);
+  assert.ok(app.get('content-prose').textContent.includes(detail));
+  app.get('content-stage').click();
+  const working = app.project();
+  assert.deepEqual(working.sections, state.sections);
+  assert.ok(D.workingText(working, 'section-2').includes(detail));
+  assert.ok(D.counts(working).working <= working.budget);
+});
+
+test('exchange presets offer distinct complete reductions and let the writer compare them before review', async () => {
+  const D = require('../web/document.js');
+  const cards = [
+    ['Background', 'Small screens make it hard to compare room names, floor numbers, and seats while remembering which rooms were checked.', 'flexible', 'Readers compare rooms.', 'Readers compare rooms and remember earlier choices.'],
+    ['Results', 'Eighteen students chose the intended room using the map on their first attempt, compared with twelve using the list in this simulation.', 'required', 'Maps led in this simulation.', 'More students chose correctly with the map in this simulation.'],
+    ['Conclusion', 'A floor map may help readers rule out distant rooms when rooms on different floors have similar names.', 'optional', 'Maps may clarify distance.', 'Maps may help readers rule out distant rooms.']
+  ];
+  const detail = 'Twelve participants tried the list first, and the other twelve tried the map first.';
+  let state = D.importText(cards.map(([title, full]) => '# ' + title + '\n' + full).join('\n'));
+  cards.forEach(([, full, priority, minimal, concise], index) => {
+    state = D.addUnit(state, {sectionId:'section-' + (index + 1), text:full, priority});
+    state = D.updateUnit(state, 'unit-' + (index + 1), {variants:[minimal, concise, '', full],
+      keepPhrase:priority === 'required' ? 'in this simulation' : ''});
+  });
+  state = D.addUnit(state, {sectionId:null, text:detail});
+  state = D.setBudget(state, D.counts(state).working - 14);
+  const app = await launch(new Map([[STORAGE, D.serialize(state)]]));
+  app.get('content-exchange').click();
+  const choices = app.document.querySelectorAll('[data-content-funding]');
+  assert.equal(choices.length, 3);
+  const stages = new Set();
+  let selectedPreview;
+  for (const choice of choices) {
+    choice.click();
+    assert.equal(choices.filter(item => item.attributes['aria-pressed'] === 'true').length, 1);
+    assert.equal(choice.attributes['aria-pressed'], 'true');
+    const reductions = app.document.querySelectorAll('[data-content-donor]')
+      .filter(input => input.value !== 'keep').map(input => input.value === 'shelf'
+        ? {id:input.dataset.contentDonor, sectionId:null} : {id:input.dataset.contentDonor, level:Number(input.value)});
+    stages.add(JSON.stringify(reductions));
+    selectedPreview = D.previewContent(state, [{id:'unit-4', sectionId:'section-1'}, ...reductions]);
+    assert.ok(selectedPreview.afterWords <= state.budget);
+    assert.ok(app.get('content-projection').textContent.includes(selectedPreview.afterWords + ' / ' + state.budget));
+    assert.equal(app.get('content-stage').disabled, false);
+  }
+  assert.equal(stages.size, 3);
+  assert.deepEqual(app.project(), state);
+  app.get('content-stage').click();
+  assert.equal(D.counts(app.project()).working, selectedPreview.afterWords);
+  assert.equal(D.unitCoverage(app.project(), 'unit-4').sectionId, 'section-1');
+  app.get('undo').click();
+  assert.deepEqual(app.project(), state);
+});

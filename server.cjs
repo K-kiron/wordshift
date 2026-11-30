@@ -6,11 +6,22 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { ProviderError, validateConnection, publicConnection, rewrite, contentVariants, testConnection } = require('./lib/provider.cjs');
 
+// const STATIC_FILES = new Map([
+//   ['/', ['web/index.html', 'text/html; charset=utf-8']],
+//   ...['app.js', 'document.js', 'diff.js', 'review.js', 'content.js', 'exchange-plans.js', 'content-ui.js'].map(name => [`/${name}`, [`web/${name}`, 'text/javascript; charset=utf-8']]),
+//   ['/style.css', ['web/style.css', 'text/css; charset=utf-8']],
+//   ['/content.css', ['web/content.css', 'text/css; charset=utf-8']],
+//   ['/demo/', ['demo/dist/index.html', 'text/html; charset=utf-8']],
+//   ...['app.js', 'model.js', 'diff.js', 'review.js', 'presets.js'].map(name => [`/demo/${name}`, [`demo/dist/${name}`, 'text/javascript; charset=utf-8']]),
+//   ['/demo/style.css', ['demo/dist/style.css', 'text/css; charset=utf-8']]
+// ]);
+
 const STATIC_FILES = new Map([
   ['/', ['web/index.html', 'text/html; charset=utf-8']],
-  ...['app.js', 'document.js', 'diff.js', 'review.js', 'content.js', 'exchange-plans.js', 'content-ui.js'].map(name => [`/${name}`, [`web/${name}`, 'text/javascript; charset=utf-8']]),
+  ...['app.js', 'document.js', 'diff.js', 'review.js', 'content.js', 'exchange-plans.js', 'content-ui.js', 'surrogate-bar.js'].map(name => [`/${name}`, [`web/${name}`, 'text/javascript; charset=utf-8']]),
   ['/style.css', ['web/style.css', 'text/css; charset=utf-8']],
   ['/content.css', ['web/content.css', 'text/css; charset=utf-8']],
+  ['/surrogate-bar.css', ['web/surrogate-bar.css', 'text/css; charset=utf-8']],
   ['/demo/', ['demo/dist/index.html', 'text/html; charset=utf-8']],
   ...['app.js', 'model.js', 'diff.js', 'review.js', 'presets.js'].map(name => [`/demo/${name}`, [`demo/dist/${name}`, 'text/javascript; charset=utf-8']]),
   ['/demo/style.css', ['demo/dist/style.css', 'text/css; charset=utf-8']]

@@ -7,12 +7,14 @@
   <title>WordShift — Your writing workspace</title>
   <link rel="stylesheet" href="/style.css">
   <link rel="stylesheet" href="/content.css">
+  <link rel="stylesheet" href="/surrogate-bar.css">
   <script src="/diff.js" defer></script>
   <script src="/review.js" defer></script>
   <script src="/content.js" defer></script>
   <script src="/document.js" defer></script>
   <script src="/exchange-plans.js" defer></script>
   <script src="/content-ui.js" defer></script>
+  <script src="/surrogate-bar.js" defer></script>
   <script src="/app.js" defer></script>
 </head>
 <body>
@@ -24,10 +26,14 @@
     <section class="budget-panel" aria-labelledby="budget-heading">
       <div class="panel-head"><div><h2 id="budget-heading">Your word targets</h2><p>Drag to set desired word counts and section proportions. Each section aims for ±5% (at least 2 words); zero means no text.</p></div><div class="mode-control" role="group" aria-label="Allocation mode"><button data-mode="fixed" aria-pressed="true">Redistribute</button><button data-mode="free" aria-pressed="false">Free growth</button></div></div>
       <div class="total-row"><div class="total-value"><label for="total-number">Total target</label><div><input id="total-number" type="number" min="0" max="20000" aria-label="Total word target"><span>words</span></div></div><div class="total-slider"><input id="total-range" type="range" min="0" max="20000" aria-label="Total word target slider"><div class="range-labels"><span>0</span><span>20,000 words</span></div></div><div class="usage"><strong id="working-count"></strong><span id="budget-status"></span><small id="accepted-count"></small></div></div>
+      <div id="surrogate-stage" class="surrogate-stage" aria-label="Fluid and solid surrogate bar"></div>
       <div id="allocation-bar" class="allocation-bar" aria-label="Section word allocation"></div><div id="section-controls" class="section-controls"></div>
-      <div class="rewrite-bar"><div><label class="check-label"><input id="auto-rewrite" type="checkbox"> Rewrite after dragging</label><p id="rewrite-status" role="status" aria-live="polite">Connect a model when you are ready.</p><p id="rewrite-protection" hidden></p></div><div class="rewrite-actions"><button id="cancel-rewrite" hidden>Cancel request</button><button id="rewrite" class="primary">Generate to targets <span aria-hidden="true">↗</span></button></div></div>
+      <div class="rewrite-bar"><div><label class="check-label"><input id="auto-rewrite" type="checkbox"> Rewrite after dragging</label><p id="rewrite-status" role="status" aria-live="polite">Connect a model when you are ready.</p><p id="rewrite-protection" hidden></p></div><div class="rewrite-actions"><button id="cancel-rewrite" hidden>Cancel request</button><button id="rewrite" class="primary">Generate to targets <span aria-hidden="true">↗</span></button></div></div>   
     </section>
-    <section id="content-workspace" aria-label="Content allocation"></section>
+    <details class="advanced-content-drawer">
+      <summary>Advanced card variants &amp; manual exchange inspector</summary>
+      <section id="content-workspace" aria-label="Content allocation"></section>
+    </details>
     <div class="workspace" id="review-workspace">
       <section class="document-panel preview-panel" aria-labelledby="preview-heading">
         <div class="preview-head"><div><h2 id="preview-heading">Full article preview</h2><p>Review beside the article. Every decision updates this view immediately.</p></div><label class="check-label"><input id="show-changes" type="checkbox" checked> Show changes</label></div>

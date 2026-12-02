@@ -3,6 +3,7 @@
   const D=WordShiftDocument, $=id=>document.getElementById(id), STORAGE='wordshift.workspace.v1', PREFS='wordshift.preferences.v1';
   const escape=value=>String(value).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   let state=D.create(), history=[], scope='all', selected=null, editor=null, controlIds='', csrfToken='', connection={configured:false,hasKey:false}, request=null, revision=0, timer=null, gesture=null, recovery=null, connectionBusy=false, connectionTest=null, importRevision=0, importLoading=false;
+  let exchangeUI=null;
   const clone=value=>JSON.parse(JSON.stringify(value));
   const snapshot=()=>({state:clone(state),scope,selected:selected&&{...selected}});
   function remember(value=snapshot()) { history.push(value);if(history.length>50)history.shift(); }
@@ -14,6 +15,7 @@
   }
   function invalidate(message) {
     revision++;clearTimeout(timer);timer=null;
+    exchangeUI?.cancel('Request cancelled because the document or connection changed.');
     if(request){request.controller.abort();request=null;status(message||'Request cancelled because the document changed.');}
   }
   function save() {
@@ -156,6 +158,7 @@
   }
   function marked(section) {
     const current=D.workingText(state,section.id);
+    if(!state.draft&&exchangeUI)return exchangeUI.decorate(section,current);
     if(!$('show-changes').checked)return escape(current);
     return WordShiftDiff.diff(section.text,current).map((part,index)=>part.type==='equal'?escape(part.text):part.text.split(/(\r\n|\r|\n)/).map(line=>/^[\r\n]*$/.test(line)?escape(line):`<button class="inline-review" data-select-section="${section.id}" data-select-part="${index}" aria-pressed="${selected?.id===section.id&&selected.index===index}" aria-label="Review ${part.type==='insert'?'addition':'deletion'} in ${escape(section.title)}: ${escape(part.text.trim().slice(0,80)||'spacing change')}"><${part.type==='insert'?'ins':'del'} class="${part.type==='insert'?'diff-added':'diff-removed'}">${escape(line)}</${part.type==='insert'?'ins':'del'}></button>`).join('')).join('');
   }
@@ -168,7 +171,7 @@
     $('preview-summary').textContent=`${state.sections.length} section${state.sections.length===1?'':'s'} · ${counts.working} working / ${counts.accepted} accepted words · ${additions} pending addition${additions===1?'':'s'} · ${deletions} pending deletion${deletions===1?'':'s'}`;
     preview.innerHTML=state.sections.map(section=>{
       const changes=pending.filter(change=>change.sectionId===section.id), added=changes.filter(change=>change.type==='insert').length, removed=changes.length-added;
-      return `<section class="article-section" data-preview-section="${section.id}"><div class="article-section-head"><h3>${escape(section.title||'Untitled section')}</h3><span class="section-stats ${!D.targetStatus(section.target,counts.sections[section.id].working).met?'over':''}">${counts.sections[section.id].working} / ${section.target} words</span></div><p class="article-section-status">${changes.length?`${added} addition${added===1?'':'s'} · ${removed} deletion${removed===1?'':'s'} pending`:'No pending changes'}</p><div class="article-copy">${copies.get(section.id)||'<span class="article-empty">This section has no text yet.</span>'}</div></section>`;
+      return `<section class="article-section" data-preview-section="${section.id}"><div class="article-section-head"><h3>${escape(section.title||'Untitled section')}</h3><span class="section-stats ${!D.targetStatus(section.target,counts.sections[section.id].working).met?'over':''}">${counts.sections[section.id].working} / ${section.target} words</span></div><div class="article-section-actions"><p class="article-section-status">${changes.length?`${added} addition${added===1?'':'s'} · ${removed} deletion${removed===1?'':'s'} pending`:'No pending changes'}</p><button data-exchange-start="${section.id}" class="exchange-start-here">Make room here ↔</button></div><div class="article-copy">${copies.get(section.id)||'<span class="article-empty">This section has no text yet.</span>'}</div></section>`;
     }).join('');
     preview.scrollTop=scroll;
     $('sections').innerHTML=state.sections.map((section,index)=>`<section class="doc-section"><div class="section-heading"><input class="section-title" data-section-title="${section.id}" value="${escape(section.title)}" maxlength="120" aria-label="Section ${index+1} title"><span class="section-stats ${!D.targetStatus(section.target,counts.sections[section.id].working).met?'over':''}">${counts.sections[section.id].working} actual / ${section.target} target</span></div><div class="section-copy ${!section.text&&!D.workingText(state,section.id)?'empty-copy':''}">${copies.get(section.id)||'Your writing belongs here. Add a writing brief, edit text, or import a draft to begin.'}</div><div class="section-tools"><button data-edit="${section.id}">Edit text</button><button class="delete-section" data-remove="${section.id}" ${state.sections.length===1||section.locked?'disabled':''}>Remove section</button></div></section>`).join('');
@@ -222,7 +225,7 @@
   function render() {
     if(scope!=='all'&&!state.sections.some(s=>s.id===scope))scope='all';
     const pending=D.pending(state), scoped=availableChanges(pending);if(!scoped.some(isSelected))select(scoped[0]);
-    const counts=D.counts(state);renderBudget(counts);renderDocument(counts,pending);renderReview(counts,pending);renderShelf();renderActions();
+    const counts=D.counts(state);renderBudget(counts);renderDocument(counts,pending);renderReview(counts,pending);renderShelf();renderActions();exchangeUI?.render();
   }
   function confirmAction(title,message,action) {
     $('confirm-title').textContent=title;$('confirm-message').textContent=message;$('confirm-action').onclick=()=>{action();$('confirm-dialog').close();};$('confirm-dialog').showModal();
@@ -330,6 +333,7 @@
   try {const saved=localStorage.getItem(STORAGE);if(saved)state=D.validate(JSON.parse(saved));}
   catch {try{recovery=localStorage.getItem(STORAGE);}catch{}$('storage-message').textContent='The saved workspace could not be opened. Download its recovery copy before starting again.';$('storage-notice').hidden=false;$('recovery').hidden=!recovery;}
   try{$('auto-rewrite').checked=JSON.parse(localStorage.getItem(PREFS)||'{}').autoRewrite===true;}catch{}
+  if(typeof WordShiftExchangeUI!=='undefined')exchangeUI=WordShiftExchangeUI.create({getState:()=>state,getRevision:()=>revision,getConnection:()=>connection,change,api,notify,confirm:confirmAction});
   render();
   api('session').then(data=>{csrfToken=data.csrfToken;connection=data.connection;renderActions();status(connection.configured?'Model configured. Ready to revise your writing.':'Connect a model when you are ready. Your writing stays local until you rewrite.');}).catch(()=>{notify('The local service is unavailable. Start this workspace with npm start; opening the HTML file directly cannot connect a model.',true);status('Local service unavailable.');});
 })();

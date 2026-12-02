@@ -1,0 +1,43 @@
+{
+  "version": 1,
+  "title": "Make room: a fictional classroom example",
+  "instructions": "Use only the fictional facts in this document. This demonstration is not a report of empirical findings.",
+  "budget": 343,
+  "mode": "fixed",
+  "sections": [
+    {
+      "id": "section-1",
+      "title": "Background",
+      "text": "Writing to a fixed word limit forces authors to make decisions about information, not just sentence length. An explanation can be clear and useful while still displacing something valuable elsewhere in the document. Our classroom prototype explores how an author can make this relationship visible before applying a revision.\n\nEarlier writing tools focused on spelling, grammatical consistency, and formatting. Later systems added automatic summaries and sentence suggestions. These developments made individual edits easier, but authors still had to compare alternative cuts manually when a strict word limit forced them to sacrifice useful detail.\n\n",
+      "target": 93,
+      "locked": false,
+      "kept": false
+    },
+    {
+      "id": "section-2",
+      "title": "Method",
+      "text": "This is a fictional study prepared for an interface demonstration. Participants completed two revision tasks. The study notes specify that every participant used both interfaces, worked on different source texts, and encountered the interfaces in alternating order. No actual participants were recruited for this example.\n\nThe first task asked authors to clarify a method without exceeding the document limit. The second asked them to restore a background example while keeping an explanation they had already approved. The prototype records the exact passages involved in each editing decision.\n\n",
+      "target": 87,
+      "locked": false,
+      "kept": false
+    },
+    {
+      "id": "section-3",
+      "title": "Results",
+      "text": "This demonstration does not report empirical findings. It illustrates a successful local edit, the restoration of an earlier passage, and a change of compensation. The important invariant is that the approved explanation remains exactly the same while the author chooses a different cut.\n\nWord counts are computed from the complete document after each proposed exchange. A revision exceeding the limit cannot be committed through the exchange workflow. Estimated semantic quality is never presented as a verified result.\n\n",
+      "target": 77,
+      "locked": false,
+      "kept": false
+    },
+    {
+      "id": "section-4",
+      "title": "Conclusion",
+      "text": "The prototype makes a specific editorial decision available for later revision. An author can inspect an improvement and its compensating cut, then reconsider the cut without regenerating the improvement. This behavior is implemented through local text changes retained by the application.\n\nFor future work, a classroom evaluation could investigate the time needed to revise a compensation, the accuracy of restoring previously omitted information, the effort required to inspect the resulting document, and the extent to which participants understand which passages the system is permitted to change.\n",
+      "target": 86,
+      "locked": false,
+      "kept": false
+    }
+  ],
+  "draft": null,
+  "shelf": []
+}

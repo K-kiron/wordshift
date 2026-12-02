@@ -1,6 +1,7 @@
 (function (root) {
   'use strict';
   const review = root.WordShiftReview || (typeof module !== 'undefined' && module.exports ? require('./review.js') : null);
+  const exchanges = root.WordShiftExchanges || (typeof module !== 'undefined' && module.exports ? require('./exchanges.js') : null);
   const segmenter = new Intl.Segmenter(undefined, { granularity: 'word' });
   const LIMITS = { sections: 12, characters: 300000, budget: 20000, shelf: 200, shelfCharacters: 300000 };
 
@@ -26,13 +27,13 @@
     return { target, actual, tolerance, met: target === 0 ? actual === 0 : actual > 0 && Math.abs(actual - target) <= tolerance, deviation: actual - target };
   }
   function create() {
-    return { version: 1, title: 'Untitled document', instructions: '', budget: 500, mode: 'fixed', sections: [{ id: 'section-1', title: 'Draft', text: '', target: 500, locked: false, kept: false }], draft: null, shelf: [] };
+    return { version: 1, title: 'Untitled document', instructions: '', budget: 500, mode: 'fixed', sections: [{ id: 'section-1', title: 'Draft', text: '', target: 500, locked: false, kept: false }], draft: null, shelf: [], exchanges: [] };
   }
   function validate(raw) {
     object(raw);
     if (raw.version !== 1) throw new TypeError('Unsupported document version.');
     if (raw.mode !== 'fixed' && raw.mode !== 'free') throw new TypeError('Mode must be fixed or free.');
-    const state = { version: 1, title: string(raw.title, 'Title', 120), instructions: string(raw.instructions, 'Instructions', 4000), budget: integer(raw.budget, 'Total target', 0, LIMITS.budget), mode: raw.mode, sections: [], draft: null, shelf: [] };
+    const state = { version: 1, title: string(raw.title, 'Title', 120), instructions: string(raw.instructions, 'Instructions', 4000), budget: integer(raw.budget, 'Total target', 0, LIMITS.budget), mode: raw.mode, sections: [], draft: null, shelf: [], exchanges: [] };
     if (!Array.isArray(raw.sections) || !raw.sections.length || raw.sections.length > LIMITS.sections) throw new RangeError('A document needs 1–12 sections.');
     const ids = new Set();
     state.sections = raw.sections.map(section => {
@@ -71,7 +72,12 @@
       });
       if (state.shelf.reduce((sum, item) => sum + item.text.length, 0) > LIMITS.shelfCharacters) throw new RangeError('The shelf can hold at most 300000 characters. Remove a shelf item before saving more.');
     }
+    state.exchanges = exchanges.validateRecords(raw.exchanges, state.sections, state.draft);
     return state;
+  }
+  function finish(raw, state) {
+    if (raw.exchanges?.length) state.exchanges = exchanges.rebaseRecords(raw, state);
+    return validate(state);
   }
   function sectionFor(state, id) {
     const section = state.sections.find(item => item.id === id);
@@ -121,7 +127,7 @@
     if (budget < held) throw new RangeError('Budget is below locked section targets.');
     distribute(state.sections.filter(section => !section.locked), budget - held);
     state.budget = budget;
-    return validate(state);
+    return finish(raw, state);
   }
   function allocate(raw, id, target) {
     const state = validate(raw), section = sectionFor(state, id);
@@ -135,7 +141,7 @@
       distribute(others, state.budget - target - held);
     }
     section.target = target;
-    return validate(state);
+    return finish(raw, state);
   }
   function transfer(raw, leftId, rightId, delta) {
     const state = validate(raw), left = sectionFor(state, leftId), right = sectionFor(state, rightId);
@@ -146,20 +152,20 @@
     integer(right.target + delta, 'Right target', 0, LIMITS.budget);
     left.target -= delta;
     right.target += delta;
-    return validate(state);
+    return finish(raw, state);
   }
   function setMode(raw, mode) { return validate({ ...validate(raw), mode }); }
   function updateMeta(raw, patch) {
     const state = validate(raw);
     object(patch);
     for (const key of ['title', 'instructions']) if (Object.hasOwn(patch, key)) state[key] = patch[key];
-    return validate(state);
+    return finish(raw, state);
   }
   function updateSection(raw, id, patch) {
     const state = validate(raw), section = sectionFor(state, id);
     object(patch);
     for (const key of ['title', 'locked']) if (Object.hasOwn(patch, key)) section[key] = patch[key];
-    return validate(state);
+    return finish(raw, state);
   }
   function proposal(state, id, text) {
     const sections = state.draft ? state.draft.sections.filter(item => item.id !== id) : [];
@@ -175,7 +181,7 @@
       if (!ids.delete(item.id)) throw new TypeError('Rewrite contains a duplicate, unknown, or protected section.');
       proposal(state, item.id, string(item.text, 'Rewrite text', LIMITS.characters));
     }
-    return validate(state);
+    return finish(raw, state);
   }
   function decide(raw, id, index, decision) {
     const state = validate(raw), section = sectionFor(state, id);
@@ -184,7 +190,7 @@
     if ((fragment.type === 'delete' && decision === 'accept') || (fragment.type === 'insert' && decision === 'reject')) shelve(state, section, fragment.text);
     section.text = result.before;
     proposal(state, id, result.after);
-    return validate(state);
+    return finish(raw, state);
   }
   function acceptAll(raw) {
     const state = validate(raw);
@@ -193,7 +199,7 @@
       section.text = textFor(state, section);
     }
     state.draft = null;
-    return validate(state);
+    return finish(raw, state);
   }
   function rejectAll(raw) {
     const state = validate(raw);
@@ -202,7 +208,7 @@
       for (const fragment of review.changes(section.text, proposal.text)) if (fragment.type === 'insert') shelve(state, section, fragment.text);
     }
     state.draft = null;
-    return validate(state);
+    return finish(raw, state);
   }
   function shelve(state, section, text) {
     if (!text.trim() || state.shelf.some(item => item.sectionId === section.id && item.text === text)) return;
@@ -218,7 +224,7 @@
     const current = textFor(state, section);
     proposal(state, section.id, current + (current && !/\n\n$/.test(current) ? '\n\n' : '') + item.text);
     state.shelf = state.shelf.filter(entry => entry.id !== shelfId);
-    return validate(state);
+    return finish(raw, state);
   }
   function removeShelf(raw, shelfId) {
     const state = validate(raw);
@@ -230,7 +236,7 @@
     const state = validate(raw), section = sectionFor(state, id);
     section.text = string(text, 'Section text', LIMITS.characters);
     proposal(state, id, text);
-    return validate(state);
+    return finish(raw, state);
   }
   function addSection(raw, title = 'New section') {
     const state = validate(raw);
@@ -251,7 +257,7 @@
       added.target = Math.max(1, Math.floor(available / editable.length));
       distribute(editable.filter(section => section !== added), available - added.target);
     }
-    return validate(state);
+    return finish(raw, state);
   }
   function removeSection(raw, id) {
     const state = validate(raw), section = sectionFor(state, id);
@@ -261,7 +267,7 @@
     const others = state.sections.filter(item => !item.locked);
     distribute(others, others.reduce((sum, item) => sum + item.target, 0) + section.target);
     if (state.draft) state.draft.sections = state.draft.sections.filter(item => item.id !== id);
-    return validate(state);
+    return finish(raw, state);
   }
   function importText(text) {
     string(text, 'Imported text', LIMITS.characters);

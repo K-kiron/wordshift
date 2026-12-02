@@ -1,0 +1,19 @@
+{
+  "note": "Prepared fictional texts for a manual demonstration. Import exchange-demo-project.json; do not use these as research findings.",
+  "label": "Explain the study design",
+  "benefit": {
+    "section": "Method",
+    "source": "Participants completed two revision tasks.",
+    "replacement": "Each participant completed one revision task with each interface, using different texts and an alternating presentation order to reduce learning effects while keeping the instructions comparable across experimental conditions."
+  },
+  "firstCompensation": {
+    "section": "Background",
+    "source": "Earlier writing tools focused on spelling, grammatical consistency, and formatting. Later systems added automatic summaries and sentence suggestions. These developments made individual edits easier, but authors still had to compare alternative cuts manually when a strict word limit forced them to sacrifice useful detail.",
+    "replacement": "Earlier writing tools supported local editing. Authors still compared cuts manually when strict word limits required sacrificing useful detail."
+  },
+  "alternativeCompensation": {
+    "section": "Conclusion",
+    "source": "For future work, a classroom evaluation could investigate the time needed to revise a compensation, the accuracy of restoring previously omitted information, the effort required to inspect the resulting document, and the extent to which participants understand which passages the system is permitted to change.",
+    "replacement": "A classroom evaluation could measure revision time, restoration accuracy, inspection effort, and understanding of permitted changes."
+  }
+}

@@ -4,11 +4,11 @@ const http = require('node:http');
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const crypto = require('node:crypto');
-const { ProviderError, validateConnection, publicConnection, validateRewrite, rewrite, testConnection } = require('./lib/provider.cjs');
+const { ProviderError, validateConnection, publicConnection, validateRewrite, rewrite, testConnection, rewritePassage } = require('./lib/provider.cjs');
 
 const STATIC_FILES = new Map([
   ['/', ['web/index.html', 'text/html; charset=utf-8']],
-  ...['app.js', 'document.js', 'diff.js', 'review.js'].map(name => [`/${name}`, [`web/${name}`, 'text/javascript; charset=utf-8']]),
+  ...['app.js', 'document.js', 'diff.js', 'review.js', 'exchanges.js', 'exchange-ui.js'].map(name => [`/${name}`, [`web/${name}`, 'text/javascript; charset=utf-8']]),
   ['/style.css', ['web/style.css', 'text/css; charset=utf-8']],
   ['/demo/', ['demo/dist/index.html', 'text/html; charset=utf-8']],
   ...['app.js', 'model.js', 'diff.js', 'review.js', 'presets.js'].map(name => [`/demo/${name}`, [`demo/dist/${name}`, 'text/javascript; charset=utf-8']]),
@@ -107,6 +107,13 @@ function createServer({ rootDir = __dirname, providerTimeoutMs = 300000 } = {}) 
           if (!connection) throw new ProviderError('connection_required', 'Connect a model before rewriting or testing.', 409);
           const activeConnection = connection;
           const result = await rewrite(activeConnection, validateRewrite(await readJson(req)), options);
+          json(res, 200, result);
+          return;
+        }
+        if (req.method === 'POST' && pathname === '/api/rewrite-passage') {
+          if (!connection) throw new ProviderError('connection_required', 'Connect a model before proposing a passage rewrite.', 409);
+          const activeConnection = connection;
+          const result = await rewritePassage(activeConnection, await readJson(req), options);
           json(res, 200, result);
           return;
         }

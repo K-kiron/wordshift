@@ -4,6 +4,20 @@ WordShift is a local writing workspace for expanding and shortening text toward 
 
 The original prepared-content prototype is preserved in [`demo/`](demo/README.md). The main workspace starts empty and works with your own sections and text.
 
+## Linked content exchanges
+
+This edition adds **Make room for an improvement**. Select an exact passage to expand and a separate passage you are willing to shorten. Write the two replacements yourself or request scoped model suggestions, review their paired preview, and apply them together. The exchange workflow treats the total target as a strict word ceiling.
+
+An applied exchange remains visible as two linked endpoints. Use **Change compensation**, or drag its handle onto an article section, to choose a different passage to shorten. WordShift restores the old compensation and applies the new one atomically, while keeping the approved improvement byte-for-byte unchanged. The original whole-document rewrite endpoint is not called by this operation.
+
+Active linked passages are also protected against incompatible ordinary rewrites and manual edits. Compatible edits outside them can remain; ambiguous or overlapping changes are rejected. **Release protection** keeps the current text and makes the passages ordinarily editable again. **Undo this exchange** restores its two original passages if compatible and within the ceiling. The existing workspace Undo, autosave and project export include active exchanges.
+
+Resolve ordinary pending suggestions before entering this workflow. Exact wording protection is an application invariant, not a claim that an AI has verified semantic equivalence. Read the proposed text before applying it.
+
+See [the French walkthrough](EXCHANGES_FR.md) and the importable fictional example in [`examples/`](examples/). A model connection is optional for the manual candidate workflow.
+
+Implementation: `web/exchanges.js` owns anchored local changes and atomic exchange operations; `web/exchange-ui.js` provides the interface; `POST /api/rewrite-passage` returns a single passage candidate, with bounded retries and measured length checks. The application owns restoration and application of exact text; the provider cannot supply writable document sections through that endpoint.
+
 ## Run locally
 
 Install Node.js 24 or newer, then run from this repository:

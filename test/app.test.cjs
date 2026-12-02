@@ -98,6 +98,10 @@ async function launch(storage = new Map()) {
   const requests = [], exports = [], timers = new Map();
   let clock = 0, timerId = 0;
   let rewriteResponse = async options => response({ sections: JSON.parse(options.body).sections.filter(s => !s.locked).map(s => ({ id: s.id, text: s.text + ' Carefully revised.' })) });
+  let passageResponse = async options => {
+    const input = JSON.parse(options.body);
+    return response({ text: input.passage, originalWords: 0, words: 0, delta: 0, warnings: [] });
+  };
   let connection = { configured: false, hasKey: false };
   class BrowserURL extends URL {
     static createObjectURL(blob) { exports.push(blob.parts.join('')); return 'blob:test'; }
@@ -119,6 +123,7 @@ async function launch(storage = new Map()) {
       }
       if (url === '/api/connection/test') return response({ modelFound: true });
       if (url === '/api/rewrite') return rewriteResponse(options);
+      if (url === '/api/rewrite-passage') return passageResponse(options);
       throw new Error(`Unexpected request ${url}`);
     }
   });
@@ -148,7 +153,7 @@ async function launch(storage = new Map()) {
     for (const [id, timer] of timers) if (timer.due <= clock) { timers.delete(id); timer.callback(); }
     await flush();
   };
-  return { get, document, storage, requests, exports, context, project, importText, edit, configure, advance, respond: fn => { rewriteResponse = fn; } };
+  return { get, document, storage, requests, exports, context, project, importText, edit, configure, advance, respond: fn => { rewriteResponse = fn; }, respondPassage: fn => { passageResponse = fn; } };
 }
 
 async function populated() {
@@ -170,6 +175,196 @@ async function previewFixture() {
   ]);
   return launch(new Map([[STORAGE, JSON.stringify(state)]]));
 }
+
+const exchangeExample = JSON.parse(fs.readFileSync(path.join(__dirname, '../examples/exchange-demo-candidates.json'), 'utf8'));
+const exchangeSource = JSON.parse(fs.readFileSync(path.join(__dirname, '../examples/exchange-demo-project.json'), 'utf8'));
+async function exchangeFixture() {
+  return launch(new Map([[STORAGE, JSON.stringify(exchangeSource)]]));
+}
+function pickPassage(app, kind, sectionId, source) {
+  const section = app.get(`exchange-${kind}-section`);
+  section.value = sectionId;
+  section.fire('change');
+  const area = app.get(`exchange-${kind}-source`), start = area.value.indexOf(source);
+  assert.ok(start >= 0, 'the desired source passage is present');
+  area.selectionStart = start;
+  area.selectionEnd = start + source.length;
+  app.get(`exchange-${kind}-select`).click();
+}
+function replacePassage(app, kind, text) {
+  const area = app.get(`exchange-${kind}-replacement`);
+  area.value = text;
+  area.fire('input');
+}
+function prepareExampleExchange(app) {
+  app.get('exchange-start').click();
+  app.get('exchange-label').value = exchangeExample.label;
+  app.get('exchange-label').fire('input');
+  pickPassage(app, 'benefit', 'section-2', exchangeExample.benefit.source);
+  replacePassage(app, 'benefit', exchangeExample.benefit.replacement);
+  pickPassage(app, 'compensation', 'section-1', exchangeExample.firstCompensation.source);
+  replacePassage(app, 'compensation', exchangeExample.firstCompensation.replacement);
+}
+
+test('content exchange UI applies exact prepared passages and reconnects only the compensation', async () => {
+  const D = require('../web/document.js'), app = await exchangeFixture();
+  prepareExampleExchange(app);
+  assert.match(app.get('exchange-budget').textContent, /343.*342.*343/);
+  assert.equal(app.get('exchange-apply').disabled, false);
+  assert.equal(D.counts(app.project()).accepted, 343, 'a preview does not mutate accepted text');
+  app.get('exchange-apply').click();
+  const first = app.project();
+  assert.equal(first.exchanges.length, 1);
+  assert.equal(D.counts(first).accepted, 342);
+  assert.ok(first.sections[1].text.includes(exchangeExample.benefit.replacement));
+  assert.equal(first.sections[2].text, exchangeSource.sections[2].text);
+  app.document.querySelector('[data-reconnect]').click();
+  assert.equal(app.get('exchange-benefit-replacement').readOnly, true);
+  assert.equal(app.get('exchange-benefit-replacement').value, exchangeExample.benefit.replacement);
+  pickPassage(app, 'compensation', 'section-4', exchangeExample.alternativeCompensation.source);
+  replacePassage(app, 'compensation', exchangeExample.alternativeCompensation.replacement);
+  assert.match(app.get('exchange-budget').textContent, /342.*338.*343/);
+  app.get('exchange-apply').click();
+  const reconnected = app.project();
+  assert.equal(reconnected.sections[0].text, exchangeSource.sections[0].text, 'the old cut is restored exactly');
+  assert.equal(reconnected.sections[1].text, first.sections[1].text, 'the entire approved method remains byte-identical');
+  assert.equal(reconnected.sections[2].text, first.sections[2].text, 'unrelated results stay exact');
+  assert.equal(D.counts(reconnected).accepted, 338);
+  assert.equal(app.requests.filter(r => r.url.includes('rewrite')).length, 0, 'manual candidates need no provider');
+  app.get('undo').click();
+  assert.deepEqual(app.project(), first, 'one Undo restores the complete preceding exchange');
+});
+
+test('exchange compensation handle drops onto a new section and remains available by keyboard button', async () => {
+  const app = await exchangeFixture();
+  prepareExampleExchange(app); app.get('exchange-apply').click();
+  const handle = app.document.querySelector('[data-reconnect]'), transfer = { setData() {} };
+  handle.fire('dragstart', { dataTransfer: transfer });
+  articleSection(app, 'section-4').fire('dragover', { dataTransfer: transfer });
+  articleSection(app, 'section-4').fire('drop', { dataTransfer: transfer });
+  assert.equal(app.get('exchange-dialog').open, true);
+  assert.equal(app.get('exchange-compensation-section').value, 'section-4');
+  assert.equal(app.get('exchange-benefit-replacement').readOnly, true);
+  app.get('exchange-close').click();
+  app.document.querySelector('[data-reconnect]').click();
+  assert.equal(app.get('exchange-dialog').open, true, 'the equivalent click action does not require dragging');
+});
+
+test('changing a compensation sends only its selected passage and never invokes full rewriting', async () => {
+  const app = await exchangeFixture();
+  await app.configure();
+  prepareExampleExchange(app); app.get('exchange-apply').click();
+  const fixed = app.project().sections[1].text;
+  app.document.querySelector('[data-reconnect]').click();
+  pickPassage(app, 'compensation', 'section-4', exchangeExample.alternativeCompensation.source);
+  app.get('exchange-compensation-limit').value = 16;
+  app.respondPassage(async options => {
+    const input = JSON.parse(options.body);
+    assert.equal(input.kind, 'compensation');
+    assert.equal(input.passage, exchangeExample.alternativeCompensation.source);
+    assert.equal(input.maxWords, 16);
+    assert.equal(Object.hasOwn(input, 'sections'), false);
+    assert.ok(!JSON.stringify(input).includes(exchangeExample.benefit.replacement));
+    return response({ text: exchangeExample.alternativeCompensation.replacement, originalWords: 45, words: 16, delta: -29, warnings: [] });
+  });
+  await app.get('exchange-compensation-generate').click();
+  app.get('exchange-apply').click();
+  assert.equal(app.project().sections[1].text, fixed);
+  assert.equal(app.requests.filter(r => r.url === '/api/rewrite-passage').length, 1);
+  assert.equal(app.requests.filter(r => r.url === '/api/rewrite').length, 0);
+});
+
+test('exchange previews cannot commit an over-budget pair or overwrite newer candidate input', async () => {
+  const app = await exchangeFixture();
+  await app.configure();
+  prepareExampleExchange(app);
+  replacePassage(app, 'compensation', exchangeExample.firstCompensation.source.replace('Earlier ', ''));
+  assert.equal(app.get('exchange-apply').disabled, true);
+  assert.match(app.get('exchange-budget').textContent, /more words must be freed/);
+  assert.equal(app.project().exchanges.length, 0);
+  let finish;
+  app.respondPassage(() => new Promise(resolve => { finish = resolve; }));
+  const pending = app.get('exchange-compensation-generate').click();
+  replacePassage(app, 'compensation', exchangeExample.firstCompensation.replacement);
+  finish(response({ text: 'Late candidate that must not overwrite newer text.', warnings: [] }));
+  await pending;
+  assert.equal(app.get('exchange-compensation-replacement').value, exchangeExample.firstCompensation.replacement);
+  assert.equal(app.get('exchange-apply').disabled, false);
+});
+
+test('active exchanges survive reload and release protection without changing accepted wording', async () => {
+  const app = await exchangeFixture();
+  prepareExampleExchange(app); app.get('exchange-apply').click();
+  const applied = app.project(), reopened = await launch(app.storage);
+  assert.deepEqual(reopened.project(), applied);
+  assert.equal(reopened.document.querySelectorAll('[data-reconnect]').length, 1);
+  reopened.document.querySelector('[data-exchange-release]').click();
+  reopened.get('confirm-action').click();
+  const released = reopened.project();
+  assert.equal(released.exchanges.length, 0);
+  assert.deepEqual(released.sections, applied.sections);
+  reopened.get('undo').click();
+  assert.deepEqual(reopened.project(), applied);
+});
+
+test('exchange replacement preserves an unrelated manual edit in the old compensation section', async () => {
+  const app = await exchangeFixture();
+  prepareExampleExchange(app); app.get('exchange-apply').click();
+  const applied = app.project();
+  app.edit('Unrelated note. ' + applied.sections[0].text);
+  assert.ok(app.project().sections[0].text.startsWith('Unrelated note. '));
+  app.document.querySelector('[data-reconnect]').click();
+  pickPassage(app, 'compensation', 'section-4', exchangeExample.alternativeCompensation.source);
+  replacePassage(app, 'compensation', exchangeExample.alternativeCompensation.replacement);
+  app.get('exchange-apply').click();
+  assert.equal(app.project().sections[0].text, 'Unrelated note. ' + exchangeSource.sections[0].text);
+  assert.equal(app.project().sections[1].text, applied.sections[1].text);
+});
+
+test('ordinary rewriting cannot overwrite an active approved exchange and pending work blocks a new exchange', async () => {
+  const app = await exchangeFixture();
+  await app.configure();
+  prepareExampleExchange(app); app.get('exchange-apply').click();
+  const applied = app.project();
+  app.respond(async options => response({ sections: JSON.parse(options.body).sections.filter(s => !s.locked).map(s => ({ id: s.id, text: s.id === 'section-2' ? s.text.replace(exchangeExample.benefit.replacement, 'The model changed your approved explanation.') : s.text })) }));
+  await app.get('rewrite').click();
+  assert.deepEqual(app.project(), applied);
+  assert.match(app.get('notice-text').textContent, /approved exchange|ambiguous|protected/i);
+
+  const plain = await exchangeFixture();
+  await plain.configure();
+  await plain.get('rewrite').click();
+  assert.ok(plain.project().draft);
+  assert.equal(plain.get('exchange-start').disabled, true);
+});
+
+test('selecting a compensation does not silently propose deletion', async () => {
+  const app = await exchangeFixture();
+  app.get('exchange-start').click();
+  pickPassage(app, 'benefit', 'section-2', exchangeExample.benefit.source);
+  replacePassage(app, 'benefit', exchangeExample.benefit.replacement);
+  pickPassage(app, 'compensation', 'section-1', exchangeExample.firstCompensation.source);
+  assert.equal(app.get('exchange-apply').disabled, true, 'selection alone is not consent to remove a passage');
+  app.get('exchange-compensation-remove').click();
+  assert.equal(app.get('exchange-apply').disabled, false, 'explicit deletion can be previewed');
+  assert.equal(app.project().sections[0].text, exchangeSource.sections[0].text);
+});
+
+test('exchange badges count changes in document context even at partial-word boundaries', async () => {
+  const D = require('../web/document.js');
+  const state = D.importText('# Method\nxy\n# Background\none two three four five');
+  const app = await launch(new Map([[STORAGE, D.serialize(state)]]));
+  app.get('exchange-start').click();
+  pickPassage(app, 'benefit', 'section-1', 'x');
+  replacePassage(app, 'benefit', 'two words ');
+  assert.match(app.get('exchange-benefit-delta').textContent, /\+2 document words/);
+  pickPassage(app, 'compensation', 'section-2', 'one two three four five');
+  replacePassage(app, 'compensation', 'one two three');
+  assert.equal(app.get('exchange-apply').disabled, false);
+  app.get('exchange-apply').click();
+  assert.equal(D.counts(app.project()).accepted, 6);
+  assert.match(app.get('exchange-list').textContent, /\+2 words/);
+});
 
 function articleSection(app, id) {
   assert.ok(app.get('article-preview'), 'the full article has its own preview');

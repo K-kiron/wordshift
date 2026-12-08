@@ -4,6 +4,63 @@
   const escape=value=>String(value).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   let state=D.create(), history=[], scope='all', selected=null, editor=null, controlIds='', csrfToken='', connection={configured:false,hasKey:false}, request=null, revision=0, timer=null, gesture=null, recovery=null, connectionBusy=false, connectionTest=null, importRevision=0, importLoading=false;
   const clone=value=>JSON.parse(JSON.stringify(value));
+  let highlightedUnit = null, passage = null, variantRequest = null;
+  const sectionTitleRequests = new Map();
+  const canvas = WordShiftContentUI.create({
+    root: $('content-workspace'), getState: () => state, change, notify, highlight, stageExchange,
+    isConnected: () => connection.configured,
+    async suggest(unit, {signal}) {
+      if (!connection.configured) throw new Error('Connect a model to suggest detail levels.');
+      variantRequest?.abort();
+      const controller = new AbortController();
+      variantRequest = controller;
+      const abort = () => controller.abort();
+      if (signal.aborted) abort();
+      signal.addEventListener('abort', abort, {once: true});
+      try {
+        const result = await api('content-variants', {
+          method: 'POST', body: {text: unit.variants[3], keepPhrase: unit.keepPhrase || ''}, signal: controller.signal
+        });
+        if (controller.signal.aborted || signal.aborted) throw new Error('Suggestion request cancelled.');
+        return result.variants;
+      } finally {
+        signal.removeEventListener('abort', abort);
+        if (variantRequest === controller) variantRequest = null;
+      }
+    }
+  });
+  const surrogate = typeof WordShiftSurrogateBar !== 'undefined' ? WordShiftSurrogateBar.create({
+    root: $('surrogate-stage'),
+    previewRoot: $('article-preview'),
+    getState: () => state,
+    change,
+    startGesture: () => startGesture(false),
+    endGesture,
+    cancelGesture,
+    getRevision: () => revision,
+    stageExchange,
+    notify,
+    highlight,
+    requestSectionTitle,
+    isConnected: () => connection.configured,
+    async draftIdea(idea, signal) {
+      const sections = state.sections.map(section => ({
+        title: section.title,
+        text: D.workingText(state, section.id)
+      }));
+      const {variants} = await api('idea-sentence', {method:'POST', body:{idea, title:state.title, sections}, signal});
+      if (!Array.isArray(variants) || variants.length !== 4 || variants.some(text=>typeof text !== 'string') ||
+          !variants[3].trim() || !variants.slice(0,3).some(text=>text.trim())) {
+        throw new Error('The model did not return a sentence with a shorter version. Try again.');
+      }
+      return variants;
+    },
+    openVariants: unitId => {
+      const drawer = document.querySelector('.advanced-content-drawer');
+      if (drawer) drawer.open = true;
+      canvas.select(unitId, true);
+    }
+  }) : null;
   const snapshot=()=>({state:clone(state),scope,selected:selected&&{...selected}});
   function remember(value=snapshot()) { history.push(value);if(history.length>50)history.shift(); }
   function notify(message,error=false) { $('notice-text').textContent=message;$('notice').hidden=false;$('notice').classList.toggle('warning',error); }
@@ -12,8 +69,61 @@
     const result=D.targetStatus(target,actual);
     return result.met?'within target range':`${Math.abs(result.deviation)} ${result.deviation<0?'below':'above'} target`;
   }
+  function cancelSectionTitle(id) {
+    sectionTitleRequests.get(id)?.controller.abort();
+    sectionTitleRequests.delete(id);
+  }
+  function cancelSectionTitles() {
+    for (const id of sectionTitleRequests.keys()) cancelSectionTitle(id);
+  }
+  function pruneSectionTitles(next) {
+    for (const [id, ticket] of sectionTitleRequests) {
+      const section = next.sections.find(item=>item.id === id);
+      const text = next.draft?.sections.find(item=>item.id === id)?.text ?? section?.text;
+      if (section?.title !== ticket.originalTitle || text !== ticket.text) cancelSectionTitle(id);
+    }
+  }
+  function applySectionTitles() {
+    if (gesture || document.activeElement?.dataset?.sectionTitle) return;
+    let changed = false;
+    for (const [id, ticket] of sectionTitleRequests) {
+      if (!ticket.title) continue;
+      sectionTitleRequests.delete(id);
+      state = D.updateSection(state, id, {title:ticket.title});
+      // Make the automatic title part of the drop, including when undoing later edits.
+      const laterSnapshots = history.slice(history.indexOf(ticket.beforeDrop) + 1);
+      for (const entry of laterSnapshots) {
+        const section = entry.state.sections.find(item=>item.id === id);
+        if (section?.title === ticket.originalTitle) section.title = ticket.title;
+      }
+      changed = true;
+    }
+    if (changed) {save();render();}
+  }
+  async function requestSectionTitle(id) {
+    if (!connection.configured || connectionBusy) return;
+    const section = state.sections.find(item=>item.id === id);
+    const text = D.workingText(state, id);
+    const controller = new AbortController();
+    const ticket = {controller, text, originalTitle:section.title, beforeDrop:history.at(-1)};
+    sectionTitleRequests.set(id, ticket);
+    try {
+      const {title} = await api('section-title', {method:'POST', body:{text}, signal:controller.signal});
+      if (sectionTitleRequests.get(id) !== ticket) return;
+      if (typeof title !== 'string' || !title.trim() || title.length > 120) throw new Error('Invalid section title.');
+      ticket.title = title.trim();
+      applySectionTitles();
+    } catch {
+      if (sectionTitleRequests.get(id) !== ticket) return;
+      sectionTitleRequests.delete(id);
+      notify('Could not generate a title. You can rename the new section in section settings.', true);
+    }
+  }
   function invalidate(message) {
     revision++;clearTimeout(timer);timer=null;
+    variantRequest?.abort();
+    surrogate?.cancelIdea();
+    clearPassage();
     if(request){request.controller.abort();request=null;status(message||'Request cancelled because the document changed.');}
   }
   function save() {
@@ -26,6 +136,7 @@
       if(record&&gesture)endGesture();
       const next=D.validate(fn(state));
       if(JSON.stringify(next)===JSON.stringify(state))return false;
+      pruneSectionTitles(next);
       if(record)remember();invalidate();state=next;save();if(paint)render();else renderActions();return true;
     } catch(error){notify(error.message,true);if(paint)render();return false;}
   }
@@ -33,9 +144,22 @@
   const isSelected=c=>selected?.id===c.sectionId&&selected.index===c.index;
   function select(c){selected=c?{id:c.sectionId,index:c.index}:null;}
   function focusSelected() {
+    $('review-drawer').open = true;
     const card=selected&&$('change-review').querySelector(`[data-review-id="${selected.id}"][data-review-index="${selected.index}"]`);
     if(card){card.querySelector('button').focus({preventScroll:true});card.scrollIntoView({block:'nearest'});}
     else (state.draft?$('review-section'):$('undo')).focus({preventScroll:true});
+  }
+  function stageExchange(next) {
+    const affected = new Set(next.sections.filter(section =>
+      D.workingText(state, section.id) !== D.workingText(next, section.id)
+    ).map(section => section.id));
+    if (!change(() => next, {paint:false})) return false;
+    $('show-changes').checked = true;
+    scope = 'all';
+    select(D.pending(state).find(fragment => affected.has(fragment.sectionId)));
+    render();
+    if (selected && affected.has(selected.id)) focusSelected();
+    return true;
   }
   function decide(id,index,decision,before,after) {
     if(state.sections.find(s=>s.id===id)?.text!==before||D.workingText(state,id)!==after)return notify('The proposal changed. Select the fragment again.');
@@ -68,16 +192,30 @@
     if(!connection.configured){connectionFields();$('connection-dialog').showModal();return;}
     if(!state.sections.some(s=>D.workingText(state,s.id).trim())&&!state.instructions.trim()){const message='Import source text or add a writing brief before generating a draft.';status(message);return notify(message,true);}
     if(!state.sections.some(s=>!s.locked)){const message='All sections are locked. Unlock a section to rewrite it.';status(message);return notify(message);}
+    let constraints;
+    try { constraints = D.contentConstraints(state); }
+    catch (error) { status(error.message); notify(error.message, true); return; }
     invalidate();const controller=new AbortController(), ticket={controller,revision};request=ticket;
-    const payload={budget:state.budget,instructions:state.instructions,sections:state.sections.map(s=>({id:s.id,title:s.title,text:D.workingText(state,s.id),target:s.target,locked:s.locked}))};
+    const payload={budget:state.budget,instructions:state.instructions,sections:state.sections.map(s=>({
+      id:s.id,title:s.title,text:D.workingText(state,s.id),target:s.target,locked:s.locked,
+      ...(constraints[s.id].keep.length || constraints[s.id].omit.length || constraints[s.id].cards.length ? {constraints:constraints[s.id]} : {})
+    }))};
     status(`Writing toward ${state.budget} words with ${connection.model}… Larger targets may take longer. Your accepted draft is safe.`);renderActions();
     try {
       const result=await api('rewrite',{method:'POST',body:payload,signal:controller.signal});
       if(request!==ticket||revision!==ticket.revision)return;
       const changedIds=new Set(result.sections.filter(section=>section.text!==D.workingText(state,section.id)).map(section=>section.id));
-      const next=D.stage(state,result.sections);remember();state=next;revision++;request=null;save();
-      const pending=D.pending(state);scope='all';select(pending.find(change=>changedIds.has(change.sectionId))||pending[0]);render();
-      if(selected&&changedIds.has(selected.id))$('change-review').querySelector('.selected')?.scrollIntoView({block:'nearest'});
+      const next=D.stage(state,result.sections);
+      surrogate?.cancelIdea();
+      pruneSectionTitles(next);
+      remember();state=next;revision++;request=null;save();
+      const pending=D.pending(state);scope='all';select(pending.find(change=>changedIds.has(change.sectionId))||pending[0]);
+      if (changedIds.size) $('show-changes').checked = true;
+      render();
+      if(selected&&changedIds.has(selected.id)){
+        $('review-drawer').open = true;
+        $('change-review').querySelector('.selected')?.scrollIntoView({block:'nearest'});
+      }
       const counts=D.counts(state);
       const unmet=state.sections.filter(section=>!D.targetStatus(section.target,counts.sections[section.id].working).met);
       status(`${unmet.length?`Target not reached in ${unmet.length} section${unmet.length===1?'':'s'}`:'Section targets reached'} · ${counts.working} actual / ${state.budget} target words. ${changedIds.size?'Review the generated preview below.':'No new wording returned. Existing suggestions remain available for review.'}`);
@@ -89,8 +227,32 @@
       if(error.name!=='AbortError')notify(error.message,true);
     } finally { if(request===ticket)request=null;renderActions(); }
   }
-  function startGesture(){if(!gesture)gesture=snapshot();}
-  function endGesture(){const changed=gesture&&JSON.stringify(gesture.state)!==JSON.stringify(state);if(changed)remember(gesture);gesture=null;renderActions();if(changed)autoRequest();}
+  function startGesture(requestRewrite = true) {
+    if (!gesture) gesture = {...snapshot(), requestRewrite: requestRewrite !== false};
+  }
+  function endGesture() {
+    if (!gesture) return;
+    const before = gesture;
+    gesture = null;
+    const changed = JSON.stringify(before.state) !== JSON.stringify(state);
+    if (changed) remember(before);
+    renderActions();
+    if (changed && before.requestRewrite) autoRequest();
+    applySectionTitles();
+  }
+  function cancelGesture() {
+    if (!gesture) return;
+    const before = gesture;
+    gesture = null;
+    invalidate();
+    pruneSectionTitles(before.state);
+    state = before.state;
+    scope = before.scope;
+    selected = before.selected;
+    save();
+    render();
+    applySectionTitles();
+  }
   function numberInput(id,fn) {
     const input=$(id);
     const commit=()=>{if(input.value===''){render();return;}if(change(s=>fn(s,Number(input.value))))autoRequest();};
@@ -138,7 +300,10 @@
     const protectedSections=state.sections.filter(section=>section.locked);
     $('rewrite-protection').hidden=!protectedSections.length;
     $('rewrite-protection').textContent=protectedSections.length?`Locked: ${protectedSections.map(section=>`${section.title||'Untitled section'} (${counts.sections[section.id].working} actual / ${section.target} target)`).join(', ')}. Unlock these sections to change their targets or generate new wording.`:'';
-    document.querySelector('.usage').classList.toggle('over',!D.targetStatus(state.budget,counts.working).met||!!unmet.length);
+    const overBy = counts.working - state.budget;
+    $('header-budget-detail').textContent = overBy > 0 ? `${overBy}w over budget` : overBy < 0 ? `${-overBy}w available` : 'Within budget';
+    document.querySelector('.usage').classList.toggle('over', overBy > 0);
+    $('prepare-passages').hidden = state.units.length > 0 || !counts.working;
     let used=0;
     state.sections.forEach((section,i)=>{
       const others=state.sections.filter(s=>s.id!==section.id), held=others.filter(s=>s.locked).reduce((sum,s)=>sum+s.target,0), otherTotal=others.reduce((sum,s)=>sum+s.target,0);
@@ -154,31 +319,128 @@
     });
     document.querySelectorAll('[data-mode]').forEach(button=>button.setAttribute('aria-pressed',button.dataset.mode===state.mode));
   }
-  function marked(section) {
-    const current=D.workingText(state,section.id);
-    if(!$('show-changes').checked)return escape(current);
-    return WordShiftDiff.diff(section.text,current).map((part,index)=>part.type==='equal'?escape(part.text):part.text.split(/(\r\n|\r|\n)/).map(line=>/^[\r\n]*$/.test(line)?escape(line):`<button class="inline-review" data-select-section="${section.id}" data-select-part="${index}" aria-pressed="${selected?.id===section.id&&selected.index===index}" aria-label="Review ${part.type==='insert'?'addition':'deletion'} in ${escape(section.title)}: ${escape(part.text.trim().slice(0,80)||'spacing change')}"><${part.type==='insert'?'ins':'del'} class="${part.type==='insert'?'diff-added':'diff-removed'}">${escape(line)}</${part.type==='insert'?'ins':'del'}></button>`).join('')).join('');
+  function highlight(unit, {scroll = false} = {}) {
+    highlightedUnit = unit?.id || null;
+    const preview = $('article-preview');
+    for (const mark of preview.querySelectorAll('[data-article-unit]')) {
+      mark.classList.toggle('active-unit', mark.dataset.articleUnit === highlightedUnit);
+    }
+    if (scroll && highlightedUnit) {
+      const mark = preview.querySelector(`[data-article-unit="${highlightedUnit}"]`);
+      mark?.focus({preventScroll:true});
+      mark?.scrollIntoView({block:'center'});
+    }
   }
-  function renderDocument(counts,pending) {
+  function clearPassage() {
+    passage = null;
+    $('capture-passage').disabled = true;
+  }
+  function readPassage() {
+    const selection = document.getSelection();
+    if (!selection.rangeCount || selection.isCollapsed) return clearPassage();
+    const range = selection.getRangeAt(0);
+    const parent = node => node.nodeType === 1 ? node : node.parentElement;
+    const copy = parent(range.startContainer)?.closest('.article-copy');
+    if (!copy || !copy.contains(range.endContainer) || !$('article-preview').contains(copy)) return clearPassage();
+    const fragment = range.cloneContents();
+    // A struck-through fragment belongs only to the accepted side.
+    if (parent(range.commonAncestorContainer)?.closest('del, .article-empty') || fragment.querySelector('del, .article-empty')) return clearPassage();
+    const text = range.toString().trim(), sectionId = copy.closest('[data-preview-section]').dataset.previewSection;
+    if (!text || !D.workingText(state, sectionId).includes(text)) return clearPassage();
+    passage = {sectionId, text};
+    $('capture-passage').disabled = false;
+  }
+  function marked(section, ranges) {
+    const current=D.workingText(state,section.id);
+    const parts = $('show-changes').checked ? WordShiftDiff.diff(section.text,current) : [{type:'equal',text:current}];
+    let offset = 0, rangeIndex = 0;
+    return parts.map((part, index) => {
+      function segment(text, span) {
+        if (!text) return '';
+        const unitId = span?.id;
+        const reviewable = part.type !== 'equal';
+        const classes = [reviewable && 'inline-review', unitId && 'article-unit', span?.solid && 'solid-unit', unitId && highlightedUnit === unitId && 'active-unit'].filter(Boolean).join(' ');
+        const reviewAttrs = reviewable ? `data-select-section="${section.id}" data-select-part="${index}" aria-pressed="${selected?.id===section.id&&selected.index===index}"` : '';
+        const unitAttrs = unitId ? `data-article-unit="${unitId}"` : '';
+        let lineOffset = offset;
+        return text.split(/(\r\n|\r|\n)/).map(line => {
+          const start = lineOffset;
+          lineOffset += line.length;
+          if (!line || /^[\r\n]+$/.test(line)) return escape(line);
+          const wording = escape(line);
+          const proseOffset = !unitId && part.type !== 'delete' ? `data-prose-offset="${start}"` : '';
+          if (!reviewable && !unitId) return `<span ${proseOffset}>${wording}</span>`;
+          if (!reviewable) return `<span role="button" tabindex="0" class="${classes}" ${unitAttrs} title="Inspect this passage or drag it into the bar">${wording}</span>`;
+          const markup = part.type === 'insert' ? `<ins class="diff-added">${wording}</ins>` : `<del class="diff-removed">${wording}</del>`;
+          return `<button type="button" class="${classes}" ${reviewAttrs} ${unitAttrs} ${proseOffset} title="Review this change">${markup}</button>`;
+        }).join('');
+      }
+      if (part.type === 'delete') return segment(part.text);
+      const end = offset + part.text.length;
+      let html = '';
+      while (offset < end) {
+        while (ranges[rangeIndex]?.end <= offset) rangeIndex++;
+        const range = ranges[rangeIndex];
+        const inside = range && range.start <= offset;
+        const stop = Math.min(end, inside ? range.end : range?.start ?? end);
+        html += segment(current.slice(offset, stop), inside ? range : null);
+        offset = stop;
+      }
+      return html;
+    }).join('');
+  }
+  function renderDocument(counts,pending,coverages,sectionMetrics) {
     if(document.activeElement!==$('document-title'))$('document-title').value=state.title;
     if(document.activeElement!==$('instructions'))$('instructions').value=state.instructions;
     $('draft-state').textContent=pending.length?`${pending.length} pending changes`:'Accepted draft';
-    const copies=new Map(state.sections.map(section=>[section.id,marked(section)])), preview=$('article-preview'), scroll=preview.scrollTop;
+    const ranges = new Map(state.sections.map(s => [s.id, []]));
+    for (const unit of state.units) {
+      const coverage = coverages[unit.id];
+      if (coverage.status === 'present') ranges.get(coverage.sectionId).push({...coverage, id:unit.id, solid:unit.solid || unit.locked || unit.priority === 'required'});
+    }
+    for (const spans of ranges.values()) spans.sort((a,b) => a.start-b.start);
+    const copies=new Map(state.sections.map(section=>[section.id,marked(section,ranges.get(section.id))])), preview=$('article-preview'), scroll=preview.scrollTop;
     const additions=pending.filter(change=>change.type==='insert').length, deletions=pending.length-additions;
     $('preview-summary').textContent=`${state.sections.length} section${state.sections.length===1?'':'s'} · ${counts.working} working / ${counts.accepted} accepted words · ${additions} pending addition${additions===1?'':'s'} · ${deletions} pending deletion${deletions===1?'':'s'}`;
-    preview.innerHTML=state.sections.map(section=>{
+    preview.innerHTML=state.sections.map((section,index)=>{
       const changes=pending.filter(change=>change.sectionId===section.id), added=changes.filter(change=>change.type==='insert').length, removed=changes.length-added;
-      return `<section class="article-section" data-preview-section="${section.id}"><div class="article-section-head"><h3>${escape(section.title||'Untitled section')}</h3><span class="section-stats ${!D.targetStatus(section.target,counts.sections[section.id].working).met?'over':''}">${counts.sections[section.id].working} / ${section.target} words</span></div><p class="article-section-status">${changes.length?`${added} addition${added===1?'':'s'} · ${removed} deletion${removed===1?'':'s'} pending`:'No pending changes'}</p><div class="article-copy">${copies.get(section.id)||'<span class="article-empty">This section has no text yet.</span>'}</div></section>`;
+      const statusLine = changes.length && $('show-changes').checked
+        ? `<p class="article-section-status">${added} addition${added===1?'':'s'} · ${removed} deletion${removed===1?'':'s'} pending</p>` : '';
+      const density = sectionMetrics[index]?.densityLabel;
+      return `<section class="article-section tank-tone-${index % 6}" data-preview-section="${section.id}"><div class="article-section-head"><h3>${escape(section.title||'Untitled section')}</h3><span class="section-stats">${counts.sections[section.id].working} / ${section.target} words${density ? ' · ' + escape(density) : ''}</span></div>${statusLine}<div class="article-copy">${copies.get(section.id)||'<span class="article-empty">This section has no text yet.</span>'}</div></section>`;
     }).join('');
     preview.scrollTop=scroll;
     $('sections').innerHTML=state.sections.map((section,index)=>`<section class="doc-section"><div class="section-heading"><input class="section-title" data-section-title="${section.id}" value="${escape(section.title)}" maxlength="120" aria-label="Section ${index+1} title"><span class="section-stats ${!D.targetStatus(section.target,counts.sections[section.id].working).met?'over':''}">${counts.sections[section.id].working} actual / ${section.target} target</span></div><div class="section-copy ${!section.text&&!D.workingText(state,section.id)?'empty-copy':''}">${copies.get(section.id)||'Your writing belongs here. Add a writing brief, edit text, or import a draft to begin.'}</div><div class="section-tools"><button data-edit="${section.id}">Edit text</button><button class="delete-section" data-remove="${section.id}" ${state.sections.length===1||section.locked?'disabled':''}>Remove section</button></div></section>`).join('');
     $('document-count').textContent=`${counts.working} working words · ${counts.accepted} accepted`;
-    document.querySelectorAll('[data-section-title]').forEach(input=>input.onchange=()=>change(doc=>D.updateSection(doc,input.dataset.sectionTitle,{title:input.value.trim()||'Untitled section'})));
+    document.querySelectorAll('[data-section-title]').forEach(input=>{
+      const id = input.dataset.sectionTitle;
+      input.oninput = () => cancelSectionTitle(id);
+      input.onchange = () => change(doc=>D.updateSection(doc,id,{title:input.value.trim()||'Untitled section'}));
+      input.onblur = () => { if (sectionTitleRequests.size) setTimeout(applySectionTitles, 0); };
+    });
     document.querySelectorAll('[data-edit]').forEach(button=>button.onclick=()=>{
       editor=button.dataset.edit;const section=state.sections.find(s=>s.id===editor);$('edit-heading').textContent=`Edit ${section.title}`;$('edit-text').value=section.text;$('edit-count').textContent=`${D.count($('edit-text').value)} words`;$('edit-dialog').showModal();$('edit-text').focus();
     });
     document.querySelectorAll('[data-remove]').forEach(button=>button.onclick=()=>confirmAction('Remove this section?','Its text and pending suggestions will be removed. Undo can restore it during this session.',()=>change(doc=>D.removeSection(doc,button.dataset.remove))));
-    document.querySelectorAll('[data-select-section]').forEach(button=>button.onclick=()=>{scope=button.dataset.selectSection;selected={id:scope,index:Number(button.dataset.selectPart)};render();focusSelected();});
+    document.querySelectorAll('[data-select-section]').forEach(button=>button.onclick=()=>{
+      if (document.getSelection?.()?.type === 'Range') return;
+      if (button.dataset.articleUnit) canvas.select(button.dataset.articleUnit, false);
+      scope=button.dataset.selectSection;selected={id:scope,index:Number(button.dataset.selectPart)};render();focusSelected();
+    });
+    document.querySelectorAll('[data-article-unit]').forEach(mark => {
+      if (mark.dataset.selectSection) return;
+      mark.onkeydown = event => {
+        if (event.key !== 'Enter' && event.key !== ' ') return;
+        event.preventDefault();
+        mark.click();
+      };
+      mark.onclick = () => {
+        if (document.getSelection?.()?.type !== 'Range') {
+          $('content-drawer').open = true;
+          canvas.select(mark.dataset.articleUnit);
+        }
+      };
+    });
   }
   function renderReview(counts,pending) {
     $('review-section').innerHTML=`<option value="all">All sections (${pending.length})</option>`+state.sections.map(s=>`<option value="${s.id}">${escape(s.title)} (${pending.filter(c=>c.sectionId===s.id).length})</option>`).join('');$('review-section').value=scope;
@@ -195,14 +457,16 @@
   }
   function renderShelf() {
     $('shelf-summary').textContent=`Shelf (${state.shelf.length})`;
-    $('shelf-items').innerHTML=state.shelf.map(item=>`<article class="shelf-card"><h3>${escape(item.sectionTitle)} · ${D.count(item.text)} words</h3><p>${escape(item.text)}</p><label for="destination-${item.id}">Restore to section</label><select id="destination-${item.id}">${state.sections.map(section=>`<option value="${section.id}" ${section.locked?'disabled':''}>${escape(section.title)}${section.locked?' (locked)':''}</option>`).join('')}</select><div class="review-actions"><button data-restore="${item.id}">Restore to preview</button><button data-shelf-remove="${item.id}">Remove from shelf</button></div></article>`).join('')||'<p class="shelf-empty">Accepted deletions and rejected additions will appear here.</p>';
+    $('shelf-items').innerHTML=state.shelf.map(item=>`<article class="shelf-card"><h3>${escape(item.sectionTitle)} · ${D.count(item.text)} words</h3><p>${escape(item.text)}</p><label for="destination-${item.id}">Restore to section</label><select id="destination-${item.id}">${state.sections.map(section=>`<option value="${section.id}" ${section.locked?'disabled':''}>${escape(section.title)}${section.locked?' (locked)':''}</option>`).join('')}</select><div class="review-actions"><button data-restore="${item.id}">Restore to preview</button><button data-shelf-note="${item.id}">Copy to inventory</button><button data-shelf-remove="${item.id}">Remove from shelf</button></div></article>`).join('')||'<p class="shelf-empty">Accepted deletions and rejected additions will appear here.</p>';
     state.shelf.forEach(item=>{
       const destination=$(`destination-${item.id}`), original=state.sections.find(section=>section.id===item.sectionId&&!section.locked), fallback=state.sections.find(section=>!section.locked);
       destination.value=(original||fallback||state.sections[0]).id;destination.disabled=!fallback;
       const button=document.querySelector(`[data-restore="${item.id}"]`);button.disabled=!fallback;
+      document.querySelector(`[data-shelf-note="${item.id}"]`).onclick = () => canvas.addNote(item.text);
       button.onclick=()=>{
         const id=destination.value;
         if(!change(doc=>D.restore(doc,item.id,id),{paint:false}))return;
+        $('show-changes').checked = true;
         scope=id;select(null);render();focusSelected();
         notify('Restored to the preview. Review the addition and its effect on the section targets before accepting it.');
       };
@@ -210,6 +474,7 @@
     document.querySelectorAll('[data-shelf-remove]').forEach(button=>button.onclick=()=>{if(change(doc=>D.removeShelf(doc,button.dataset.shelfRemove)))$('shelf-summary').focus();});
   }
   function renderActions() {
+    $('load-manuscript-demo').textContent = state.title === WordShiftManuscriptDemo.title ? 'Reset example' : 'Load example';
     $('undo').disabled=!history.length;$('cancel-rewrite').hidden=!request;$('rewrite').disabled=!!request;$('rewrite').textContent=request?'Writing to targets…':'Generate to targets ↗';
     $('connection-label').textContent=connection.configured?connection.model:'Connect a model';$('connection-dot').textContent=connection.configured?'●':'○';$('connection-open').classList.toggle('ready',connection.configured);
     $('provider-footer').textContent=connection.configured?`Model: ${connection.model} · ${new URL(connection.baseUrl).host}`:'No model connected';
@@ -222,7 +487,11 @@
   function render() {
     if(scope!=='all'&&!state.sections.some(s=>s.id===scope))scope='all';
     const pending=D.pending(state), scoped=availableChanges(pending);if(!scoped.some(isSelected))select(scoped[0]);
-    const counts=D.counts(state);renderBudget(counts);renderDocument(counts,pending);renderReview(counts,pending);renderShelf();renderActions();
+    const counts = D.counts(state), coverages = D.unitCoverages(state);
+    const sectionMetrics = surrogate ? state.sections.map(section => WordShiftSurrogateBar.measure(state, section, coverages, counts)) : [];
+    renderBudget(counts);renderDocument(counts,pending,coverages,sectionMetrics);renderReview(counts,pending);renderShelf();renderActions();
+    canvas.render();
+    if (surrogate) surrogate.render(counts, coverages, sectionMetrics);
   }
   function confirmAction(title,message,action) {
     $('confirm-title').textContent=title;$('confirm-message').textContent=message;$('confirm-action').onclick=()=>{action();$('confirm-dialog').close();};$('confirm-dialog').showModal();
@@ -250,7 +519,7 @@
     let body;
     try{body=connectionBody();}catch(error){$('connection-message').textContent=error.message;return false;}
     cancelConnectionTest();connectionBusy=true;renderActions();
-    try {invalidate('Request cancelled because the connection changed.');const data=await api('connection',{method:'PUT',body});connection=data.connection;$('api-key').value='';$('disconnect').disabled=false;renderActions();$('key-status').textContent=connection.hasKey?'Connection is configured. Your key is held only in local server memory.':'Connection is configured without a key for this local provider.';if(close)$('connection-dialog').close();status('Model configured. Import your writing or request a revision.');return true;}
+    try {cancelSectionTitles();invalidate('Request cancelled because the connection changed.');const data=await api('connection',{method:'PUT',body});connection=data.connection;$('api-key').value='';$('disconnect').disabled=false;renderActions();$('key-status').textContent=connection.hasKey?'Connection is configured. Your key is held only in local server memory.':'Connection is configured without a key for this local provider.';if(close)$('connection-dialog').close();status('Model configured. Import your writing or request a revision.');return true;}
     catch(error){$('connection-message').textContent=error.message;return false;}finally{connectionBusy=false;renderActions();}
   }
   $('connection-open').onclick=()=>{connectionFields();$('connection-dialog').showModal();};
@@ -264,7 +533,7 @@
     try{const data=await api('connection/test',{method:'POST',body,signal:ticket.controller.signal});if(connectionTest!==ticket)return;$('connection-message').textContent=data.warning|| (data.modelFound?'Connection checked. Your model is listed by the provider. Save connection to use these settings.':'Connection checked. Model availability must be verified by a rewrite. Save connection to use these settings.');}
     catch(error){if(connectionTest===ticket&&error.name!=='AbortError')$('connection-message').textContent=error.message;}finally{if(connectionTest===ticket)connectionTest=null;renderActions();}
   };
-  $('disconnect').onclick=async()=>{if(connectionBusy)return;cancelConnectionTest();connectionBusy=true;renderActions();try{invalidate();connection=(await api('connection',{method:'DELETE'})).connection;connectionFields();status('Disconnected. Drafts remain on this device.');}catch(error){$('connection-message').textContent=error.message;}finally{connectionBusy=false;renderActions();}};
+  $('disconnect').onclick=async()=>{if(connectionBusy)return;cancelConnectionTest();connectionBusy=true;renderActions();try{cancelSectionTitles();invalidate();connection=(await api('connection',{method:'DELETE'})).connection;connectionFields();status('Disconnected. Drafts remain on this device.');}catch(error){$('connection-message').textContent=error.message;}finally{connectionBusy=false;renderActions();}};
   for(const id of ['base-url','model-id','api-key'])$(id).oninput=()=>{cancelConnectionTest();$('connection-message').textContent='';renderActions();};
   document.querySelectorAll('[data-close]').forEach(button=>button.onclick=()=>{$(button.dataset.close).close();if(button.dataset.close==='connection-dialog')$('api-key').value='';});
   $('connection-dialog').addEventListener('close',()=>{cancelConnectionTest();$('api-key').value='';renderActions();});
@@ -272,11 +541,27 @@
   $('auto-rewrite').onchange=()=>{try{localStorage.setItem(PREFS,JSON.stringify({autoRewrite:$('auto-rewrite').checked}));}catch{}clearTimeout(timer);timer=null;status($('auto-rewrite').checked?'Automatic rewriting is on. A settled target change sends one revision request.':'Automatic rewriting is off. Use Generate to targets when ready.');};
   $('total-range').oninput=()=>{startGesture();if(change(doc=>D.setBudget(doc,Number($('total-range').value)),{record:false}))allocationFeedback();};$('total-range').onchange=endGesture;for(const event of ['pointerup','pointercancel','blur'])$('total-range').addEventListener(event,endGesture);numberInput('total-number',(doc,n)=>D.setBudget(doc,n));
   document.querySelectorAll('[data-mode]').forEach(button=>button.onclick=()=>change(doc=>D.setMode(doc,button.dataset.mode)));
-  $('show-changes').onchange=render;
+  $('show-changes').onchange=()=>{clearPassage();render();};
+  $('article-preview').addEventListener('pointerup', readPassage);
+  $('article-preview').addEventListener('keyup', readPassage);
+  document.addEventListener('selectionchange', () => {
+    if (document.activeElement !== $('capture-passage') && !document.getSelection().isCollapsed) readPassage();
+  });
+  $('capture-passage').onmousedown = event => event.preventDefault();
+  $('capture-passage').onclick = () => {
+    if (!passage) return;
+    const {sectionId, text} = passage;
+    $('content-drawer').open = true;
+    canvas.capture(sectionId, text);
+  };
+  $('prepare-passages').onclick = () => {
+    const changed = change(doc => WordShiftPassages.prepare(doc, D));
+    notify(changed ? 'The manuscript’s identifiable sentences are ready to drag.' : 'Select a unique passage in the manuscript to make a card.');
+  };
   $('review-section').onchange=()=>{scope=$('review-section').value;select(null);render();};
   for(const [id,step] of [['review-prev',-1],['review-next',1]])$(id).onclick=()=>{const pending=availableChanges(),index=pending.findIndex(isSelected),next=pending[index+step];if(next){select(next);render();focusSelected();}};
   $('accept-all').onclick=()=>change(D.acceptAll);$('reject-all').onclick=()=>change(D.rejectAll);
-  $('undo').onclick=()=>{const last=history.pop();if(!last)return;invalidate();state=last.state;scope=last.scope;selected=last.selected;save();render();status('Restored the previous document state.');};
+  $('undo').onclick=()=>{const last=history.pop();if(!last)return;invalidate();pruneSectionTitles(last.state);canvas.reset();if (surrogate) surrogate.reset();state=last.state;scope=last.scope;selected=last.selected;save();render();applySectionTitles();status('Restored the previous document state.');};
   $('document-title').oninput=()=>change(doc=>D.updateMeta(doc,{title:$('document-title').value}),{paint:false});
   $('instructions').oninput=()=>change(doc=>D.updateMeta(doc,{instructions:$('instructions').value}),{paint:false});
   $('add-section').onclick=()=>{
@@ -298,7 +583,7 @@
   $('import-file').onchange=async()=>{
     cancelImportRead();const ticket=importRevision;
     const file=$('import-file').files[0];$('import-file-name').textContent=file?file.name:'No file selected';if(!file)return;
-    if(file.size>6*1024*1024){$('import-message').textContent='Choose a file smaller than 6 MB.';return;}
+    if(file.size>12*1024*1024){$('import-message').textContent='Choose a file of at most 12 MB.';return;}
     importLoading=true;$('import-message').textContent=`Reading ${file.name}…`;
     try{const text=await file.text();if(ticket!==importRevision)return;$('import-text').value=text;$('import-message').textContent=`Loaded ${file.name}. Import to replace this workspace.`;}catch{if(ticket===importRevision)$('import-message').textContent='The file could not be read.';}finally{if(ticket===importRevision)importLoading=false;}
   };
@@ -312,7 +597,11 @@
       if(projectFile)parsed=JSON.parse(trimmed);
       else if(trimmed.startsWith('{')){try{parsed=JSON.parse(trimmed);}catch{if(/"version"\s*:/.test(trimmed))throw new Error('This project file is not valid JSON.');}}
       const isProject=parsed&&typeof parsed==='object'&&('version' in parsed||'sections' in parsed);
-      const next=projectFile||isProject?D.validate(parsed):D.importText(text);
+      let next=projectFile||isProject?D.validate(parsed):D.importText(text);
+      if (!projectFile && !isProject && $('import-cards').checked) next=WordShiftPassages.prepare(next, D);
+      cancelSectionTitles();
+      canvas.reset();
+      if (surrogate) surrogate.reset();
       recovery=null;$('storage-notice').hidden=true;$('recovery').hidden=true;
       if(!change(()=>next))save();scope='all';select(null);render();$('import-dialog').close();$('import-file').value='';$('import-file-name').textContent='No file selected';notify('Imported your writing. Set the targets, then request a revision.');
     }catch(error){$('import-message').textContent=`Import failed. ${error.message}`;}
@@ -324,12 +613,26 @@
     else download(`# ${state.title}\n\n`+state.sections.map(s=>`## ${s.title}\n\n${kind==='working'?D.workingText(state,s.id):s.text}`).join('\n\n'),'wordshift-'+kind+'.md');
     $('export-dialog').close();
   });
-  $('new-document').onclick=()=>confirmAction('Start a new document?','The saved workspace on this browser will be replaced. Export a project first to keep a permanent copy. Undo is available until you refresh.',()=>{recovery=null;$('storage-notice').hidden=true;$('recovery').hidden=true;if(!change(()=>D.create()))save();scope='all';select(null);render();});
+  $('new-document').onclick=()=>confirmAction('Start a new document?','The saved workspace on this browser will be replaced. Export a project first to keep a permanent copy. Undo is available until you refresh.',()=>{cancelSectionTitles();canvas.reset();if (surrogate) surrogate.reset();recovery=null;$('storage-notice').hidden=true;$('recovery').hidden=true;if(!change(()=>D.create()))save();scope='all';select(null);render();});
+  $('load-manuscript-demo').onclick = () => confirmAction('Load the grant example?',
+    'Open the three-section example at 228 words with a 180-word limit. Undo restores your current manuscript during this session.', () => {
+      cancelSectionTitles();
+      canvas.reset();
+      surrogate?.reset();
+      change(() => WordShiftManuscriptDemo.create(D));
+      $('show-changes').checked = false;
+      scope = 'all';
+      select(null);
+      render();
+    });
   $('notice-dismiss').onclick=()=>$('notice').hidden=true;
   $('recovery').onclick=()=>download(recovery,'wordshift-recovery.json','application/json');
-  try {const saved=localStorage.getItem(STORAGE);if(saved)state=D.validate(JSON.parse(saved));}
+  try {
+    const saved = localStorage.getItem(STORAGE);
+    state = saved === null ? WordShiftManuscriptDemo.create(D) : D.validate(JSON.parse(saved));
+  }
   catch {try{recovery=localStorage.getItem(STORAGE);}catch{}$('storage-message').textContent='The saved workspace could not be opened. Download its recovery copy before starting again.';$('storage-notice').hidden=false;$('recovery').hidden=!recovery;}
   try{$('auto-rewrite').checked=JSON.parse(localStorage.getItem(PREFS)||'{}').autoRewrite===true;}catch{}
   render();
-  api('session').then(data=>{csrfToken=data.csrfToken;connection=data.connection;renderActions();status(connection.configured?'Model configured. Ready to revise your writing.':'Connect a model when you are ready. Your writing stays local until you rewrite.');}).catch(()=>{notify('The local service is unavailable. Start this workspace with npm start; opening the HTML file directly cannot connect a model.',true);status('Local service unavailable.');});
+  api('session').then(data=>{csrfToken=data.csrfToken;connection=data.connection;renderActions();status(connection.configured?'Model configured. Ready to revise your writing.':'Connect a model when you are ready. Your writing stays local until you request model suggestions or a rewrite.');}).catch(()=>{notify('The local service is unavailable. Start this workspace with npm start; opening the HTML file directly cannot connect a model.',true);status('Local service unavailable.');});
 })();

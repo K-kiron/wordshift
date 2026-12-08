@@ -28,12 +28,34 @@ class Element {
       remove: value => this.classList.toggle(value, false)
     };
   }
+  get id() { return this.attributes.id || ''; }
   // Descendant replacement can reset a scroll container during layout.
   set innerHTML(value) { this.html = value; this.children = parse(value, this); this.scrollTop = 0; }
   get innerHTML() { return this.html || ''; }
   set textContent(value) { this.children = [String(value)]; }
   get textContent() { return this.children.map(child => typeof child === 'string' ? child : child.textContent).join(''); }
   setAttribute(key, value) { this.attributes[key] = String(value); }
+  appendChild(child) { child.parentElement = this; this.children.push(child); return child; }
+  remove() {
+    if (this.parentElement) this.parentElement.children = this.parentElement.children.filter(child => child !== this);
+    this.parentElement = null;
+  }
+  contains(child) {
+    for (let node = child; node; node = node.parentElement) if (node === this) return true;
+    return false;
+  }
+  closest(selector) {
+    const options = selector.split(',').map(part => part.trim());
+    for (let node = this; node; node = node.parentElement) {
+      if (options.some(part => {
+        if (part.startsWith('#')) return node.id === part.slice(1);
+        if (part.startsWith('.')) return node.classList.contains(part.slice(1));
+        if (part.startsWith('[')) return Object.hasOwn(node.attributes, part.slice(1, -1));
+        return node.tagName === part;
+      })) return node;
+    }
+    return null;
+  }
   addEventListener(name, handler) { (this.listeners[name] ||= []).push(handler); }
   removeEventListener(name, handler) { this.listeners[name] = (this.listeners[name] || []).filter(item => item !== handler); }
   querySelectorAll(selector) {
@@ -92,7 +114,9 @@ const response = (data, ok = true) => ({ ok, status: ok ? 200 : 502, json: async
 
 async function launch(storage = new Map()) {
   const document = new Element('document');
+  const windowEvents = new Element('window');
   document.innerHTML = fs.readFileSync(path.join(__dirname, '../web/index.html'), 'utf8');
+  document.body = document.querySelector('body');
   document.getElementById = id => document.querySelector(`[id="${id}"]`);
   document.createElement = tag => new Element(tag);
   const requests = [], exports = [], timers = new Map();
@@ -104,7 +128,9 @@ async function launch(storage = new Map()) {
     static revokeObjectURL() {}
   }
   const context = vm.createContext({
-    document, console, URL: BrowserURL, AbortController,
+    document, console, URL: BrowserURL, AbortController, innerWidth: 1200,
+    addEventListener: windowEvents.addEventListener.bind(windowEvents),
+    removeEventListener: windowEvents.removeEventListener.bind(windowEvents),
     setTimeout: (callback, delay) => { const id = ++timerId; timers.set(id, { callback, due: clock + delay }); return id; },
     clearTimeout: id => timers.delete(id),
     localStorage: { getItem: key => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, String(value)) },
@@ -130,7 +156,11 @@ async function launch(storage = new Map()) {
     document.querySelector('[data-export="project"]').click();
     return JSON.parse(exports.at(-1));
   };
-  const importText = text => { get('import-text').value = text; return get('import-form').fire('submit'); };
+  const importText = (text, {cards = true} = {}) => {
+    get('import-cards').checked = cards;
+    get('import-text').value = text;
+    return get('import-form').fire('submit');
+  };
   const edit = text => {
     document.querySelector('[data-edit="section-1"]').click();
     get('edit-text').value = text;
@@ -148,12 +178,21 @@ async function launch(storage = new Map()) {
     for (const [id, timer] of timers) if (timer.due <= clock) { timers.delete(id); timer.callback(); }
     await flush();
   };
-  return { get, document, storage, requests, exports, context, project, importText, edit, configure, advance, respond: fn => { rewriteResponse = fn; } };
+  const dropCardInNewSection = id => {
+    const target = document.querySelector(`[data-pebble-id="${id}"]`);
+    const pointer = {pointerId: 1, button: 0};
+    assert.ok(target, `Card ${id} is visible`);
+    document.elementFromPoint = () => get('surrogate-tail');
+    get('surrogate-stage').fire('pointerdown', {...pointer, target, clientX: 20, clientY: 20});
+    windowEvents.fire('pointermove', {...pointer, clientX: 100, clientY: 30});
+    windowEvents.fire('pointerup', {...pointer, clientX: 100, clientY: 30});
+  };
+  return { get, document, storage, requests, exports, context, project, importText, edit, configure, advance, dropCardInNewSection, respond: fn => { rewriteResponse = fn; } };
 }
 
 async function populated() {
   const app = await launch();
-  app.importText('# My research\nCafé evidence supports this claim.\n\n## Findings\n独自の原稿を保存します。');
+  app.importText('# My research\nCafé evidence supports this claim.\n\n## Findings\n独自の原稿を保存します。', {cards:false});
   await app.configure();
   return app;
 }
@@ -168,8 +207,261 @@ async function previewFixture() {
     { id: 'section-1', text: 'Opening unchanged. revised insight. Closing unchanged.' },
     { id: 'section-2', text: 'Methods unchanged. updated analysis. Results unchanged.' }
   ]);
-  return launch(new Map([[STORAGE, JSON.stringify(state)]]));
+  const app = await launch(new Map([[STORAGE, JSON.stringify(state)]]));
+  app.get('show-changes').checked = true;
+  app.get('show-changes').fire('change');
+  return app;
 }
+
+function launchBlank() {
+  const D = require('../web/document.js');
+  return launch(new Map([[STORAGE, D.serialize(D.create())]]));
+}
+
+function enterShelfIdea(app, event = {}) {
+  app.get('surrogate-stage').fire('keydown', { key: 'Enter', target: app.get('surrogate-seed-input'), ...event });
+}
+
+function interceptSectionTitles(app) {
+  const original = app.context.fetch;
+  const requests = [];
+  app.context.fetch = (url, options) => {
+    if (url !== '/api/section-title') return original(url, options);
+    return new Promise(resolve => requests.push({ ...options, reply: title => resolve(response({title})) }));
+  };
+  return requests;
+}
+
+test('dropping cards on the tail places their prose immediately and names each section independently', async () => {
+  const D = require('../web/document.js');
+  const app = await launch();
+  await app.configure();
+  const requests = interceptSectionTitles(app);
+  const before = app.project();
+  const cards = before.units.filter(unit => unit.sectionId === null);
+  const sections = cards.map(card => {
+    app.dropCardInNewSection(card.id);
+    const project = app.project();
+    const section = project.sections.at(-1);
+    assert.equal(section.title, 'New section');
+    assert.equal(D.workingText(project, section.id), card.variants[card.level]);
+    return section;
+  });
+  assert.equal(requests.length, 2);
+  for (const [index, request] of requests.entries()) {
+    assert.equal(request.method, 'POST');
+    assert.equal(request.headers['X-WordShift-Token'], 'fake-session-token');
+    assert.deepEqual(JSON.parse(request.body), {text: cards[index].variants[cards[index].level]});
+  }
+  requests[1].reply('Research Mentoring');
+  await flush();
+  requests[0].reply('Rural Toolkit Deployment');
+  await flush();
+  assert.deepEqual(app.project().sections.slice(-2).map(section => section.title), ['Rural Toolkit Deployment', 'Research Mentoring']);
+
+  app.get('undo').click();
+  assert.deepEqual(app.project().sections.filter(section => sections.some(added => added.id === section.id)).map(section => section.title), ['Rural Toolkit Deployment']);
+  app.get('undo').click();
+  assert.deepEqual(app.project(), before);
+});
+
+test('a late section title respects a manual rename and an undone section whose ID was reused', async () => {
+  const app = await launch();
+  await app.configure();
+  const requests = interceptSectionTitles(app);
+  const [first, second] = app.project().units.filter(unit => unit.sectionId === null);
+  app.dropCardInNewSection(first.id);
+  const renamed = app.project().sections.at(-1);
+  const titleField = app.document.querySelector(`[data-section-title="${renamed.id}"]`);
+  titleField.value = 'Author Title';
+  titleField.fire('input');
+  titleField.fire('change');
+  requests[0].reply('Luna Title');
+  await flush();
+  assert.equal(app.project().sections.at(-1).title, 'Author Title');
+
+  app.dropCardInNewSection(second.id);
+  const undone = app.project().sections.at(-1);
+  app.get('undo').click();
+  assert.equal(app.project().sections.some(section => section.id === undone.id), false);
+  await app.advance(0);
+  app.get('surrogate-stage').fire('click', {target: app.get('surrogate-tail')});
+  assert.equal(app.project().sections.at(-1).id, undone.id);
+  requests[1].reply('Another Luna Title');
+  await flush();
+  assert.equal(app.project().sections.at(-1).title, 'New section');
+  assert.equal(requests.length, 2, 'clicking the tail to create an empty section does not send a title request');
+});
+
+test('a tail drop keeps its provisional title when the model is disconnected', async () => {
+  const app = await launch();
+  const requests = interceptSectionTitles(app);
+  const card = app.project().units.find(unit => unit.sectionId === null);
+  app.dropCardInNewSection(card.id);
+  assert.equal(app.project().sections.at(-1).title, 'New section');
+  assert.equal(requests.length, 0);
+});
+
+test('first visit opens the grant manuscript, while a saved project takes precedence and example loading is undoable', async () => {
+  const app = await launch();
+  assert.equal(app.get('working-count').textContent, '228 / 180');
+  assert.equal(app.get('show-changes').checked, false);
+  assert.equal(app.project().units.length, 10);
+  app.importText('# Results\nIn order to compare rooms, we used two maps. Results were uncertain.');
+  const saved = app.project();
+  assert.equal(saved.units.length, 2);
+  const fresh = await launch(app.storage);
+  assert.deepEqual(fresh.project(), saved);
+  fresh.get('load-manuscript-demo').click();
+  assert.deepEqual(fresh.project(), saved);
+  fresh.get('confirm-action').click();
+  assert.equal(fresh.get('header-budget-detail').textContent, '48w over budget');
+  fresh.get('undo').click();
+  assert.deepEqual(fresh.project(), saved);
+});
+
+test('Add idea drafts a shelf card with wording that can be resized after placement', async () => {
+  const D = require('../web/document.js');
+  const Bar = require('../web/surrogate-bar.js');
+  const app = await previewFixture();
+  await app.configure();
+  const before = app.project();
+  const original = app.context.fetch;
+  const sentence = 'Together, the findings support a revised interpretation of the evidence.';
+  const variants = [
+    'The evidence warrants reinterpretation.',
+    'The findings support reinterpreting the evidence.',
+    'The findings together support reinterpreting the available evidence.',
+    sentence
+  ];
+  const requests = [];
+  let complete;
+  app.context.fetch = (url, options) => {
+    if (url !== '/api/idea-sentence') return original(url, options);
+    requests.push(options);
+    return new Promise(resolve => { complete = () => resolve(response({ sentence, variants })); });
+  };
+
+  app.get('surrogate-seed-input').value = 'a conclusion sentence';
+  app.get('surrogate-seed-input').focus();
+  enterShelfIdea(app, { isComposing: true });
+  assert.equal(requests.length, 0);
+  enterShelfIdea(app);
+  await flush();
+  assert.equal(app.get('surrogate-seed-input').readOnly, true);
+  enterShelfIdea(app);
+  assert.equal(requests.length, 1);
+  const [sent] = requests;
+  assert.equal(sent.method, 'POST');
+  assert.equal(sent.headers['X-WordShift-Token'], 'fake-session-token');
+  assert.deepEqual(JSON.parse(sent.body), {
+    idea: 'a conclusion sentence', title: before.title, sections: [
+      { title: 'Overview', text: 'Opening unchanged. revised insight. Closing unchanged.' },
+      { title: 'Findings', text: 'Methods unchanged. updated analysis. Results unchanged.' }
+    ]
+  });
+
+  complete();
+  await flush();
+  const after = app.project();
+  assert.deepEqual({ ...after, units: after.units.slice(0, -1) }, before);
+  assert.equal(after.units.length, before.units.length + 1);
+  const card = after.units.at(-1);
+  assert.equal(card.sectionId, null);
+  assert.equal(card.priority, 'flexible');
+  assert.equal(Boolean(card.solid), false);
+  assert.deepEqual(card.variants, variants);
+  assert.equal(app.get('surrogate-seed-input').value, '');
+  assert.equal(app.document.activeElement, app.get('surrogate-seed-input'));
+  assert.equal(app.requests.some(request => request.url === '/api/rewrite'), false);
+
+  const placed = Bar.move(after, card.id, 'new');
+  const {id: destination} = placed.sections.at(-1);
+  const shorter = Bar.resize(placed, destination, D.count(variants[0]));
+  assert.equal(D.workingText(shorter, destination), variants[0]);
+  const restored = Bar.resize(shorter, destination, D.count(sentence));
+  assert.equal(D.workingText(restored, destination), sentence);
+});
+
+test('Add idea keeps the note when the model is disconnected or generation fails', async () => {
+  const app = await launchBlank();
+  const note = 'a conclusion sentence';
+  const original = app.context.fetch;
+  let requests = 0;
+  app.context.fetch = async (url, options) => {
+    if (url !== '/api/idea-sentence') return original(url, options);
+    requests++;
+    return response({ error: { message: 'Provider unavailable' } }, false);
+  };
+
+  app.get('surrogate-seed-input').value = note;
+  enterShelfIdea(app);
+  await flush();
+  assert.equal(requests, 0);
+  assert.equal(app.project().units.length, 0);
+  assert.equal(app.get('surrogate-seed-input').value, note);
+  assert.match(app.get('notice-text').textContent + app.get('surrogate-stage').textContent, /connect a model/i);
+
+  enterShelfIdea(app, { shiftKey: true });
+  assert.equal(requests, 0);
+  assert.equal(app.project().units.at(-1).variants[3], note);
+  await app.configure();
+  app.get('surrogate-seed-input').value = 'a related recommendation';
+  enterShelfIdea(app);
+  await flush();
+  assert.equal(requests, 1);
+  assert.equal(app.project().units.length, 1);
+  assert.equal(app.get('surrogate-seed-input').value, 'a related recommendation');
+  assert.match(app.get('notice-text').textContent + app.get('surrogate-stage').textContent, /provider unavailable/i);
+});
+
+test('Add idea discards an in-flight result when the manuscript context changes', async () => {
+  const app = await populated();
+  const original = app.context.fetch;
+  let complete, signal;
+  app.context.fetch = (url, options) => {
+    if (url !== '/api/idea-sentence') return original(url, options);
+    signal = options.signal;
+    const sentence = 'This outdated sentence should never appear.';
+    const variants = ['Skip outdated wording.', '', '', sentence];
+    return new Promise(resolve => { complete = () => resolve(response({ sentence, variants })); });
+  };
+
+  app.get('surrogate-seed-input').value = 'an old conclusion';
+  enterShelfIdea(app);
+  await flush();
+  app.edit('The article now makes a different claim.');
+  assert.equal(signal.aborted, true);
+  complete();
+  await flush();
+  assert.equal(app.project().units.length, 0);
+  assert.equal(app.get('surrogate-seed-input').value, 'an old conclusion');
+});
+
+test('sentence preparation leaves original prose intact, and model rewrites can re-anchor imported cards', async () => {
+  const app = await launchBlank(), D = require('../web/document.js');
+  const source = 'In order to find a room, we tested two methods. The result was not significant.';
+  app.importText(source, {cards:false});
+  assert.equal(app.project().units.length, 0);
+  app.get('prepare-passages').click();
+  const before = app.project(), [first, second] = before.units;
+  assert.equal(before.sections[0].text, source);
+  assert.ok(first.variants.includes('To find a room, we tested two methods.'));
+  assert.equal(second.variants.filter(Boolean).length, 1);
+  await app.configure();
+  const revised = 'We tested two room-finding methods.';
+  app.respond(async options => {
+    const [section] = JSON.parse(options.body).sections;
+    assert.deepEqual(section.constraints.cards.map(c => c.id), [first.id, second.id]);
+    return response({sections:[{id:section.id, text:revised+' '+second.variants[3], anchors:[
+      {id:first.id, text:revised}, {id:second.id, text:second.variants[3]}
+    ]}]});
+  });
+  await app.get('rewrite').click();
+  assert.equal(D.unitCoverage(app.project(), first.id).text, revised);
+  assert.equal(app.project().sections[0].text, source);
+  assert.equal(app.get('review-drawer').open, true);
+});
 
 function articleSection(app, id) {
   assert.ok(app.get('article-preview'), 'the full article has its own preview');
@@ -334,6 +626,7 @@ test('full article headings and pending prose render hostile markup as text', as
   source.sections[0].text = '<img src=x onerror=alert(1)> Original sentence.';
   const state = D.stage(source, [{ id: 'section-1', text: '<script>alert(1)</script> Revised sentence.' }]);
   const app = await launch(new Map([[STORAGE, JSON.stringify(state)]])), preview = app.get('article-preview');
+  app.get('show-changes').checked = true; app.get('show-changes').fire('change');
   assert.equal(preview.querySelector('script'), null);
   assert.equal(preview.querySelector('img'), null);
   assert.ok(preview.textContent.includes('<script>Heading</script>'));
@@ -501,7 +794,7 @@ test('shelf renders prose safely and disables restore while every destination is
 
 test('range gestures cannot make Undo discard intervening prose', async () => {
   for (const end of ['pointerup', 'pointercancel', 'blur', 'unrelated-edit']) {
-    const app = await launch(), range = app.get('total-range');
+    const app = await launchBlank(), range = app.get('total-range');
     range.fire('pointerdown');
     if (end !== 'unrelated-edit') range.fire(end);
     app.edit('Manual writing must survive budget Undo.');
@@ -510,7 +803,7 @@ test('range gestures cannot make Undo discard intervening prose', async () => {
     assert.equal(app.project().budget, 500, end);
     assert.equal(app.project().sections[0].text, 'Manual writing must survive budget Undo.', end);
   }
-  const app = await launch(), range = app.get('total-range');
+  const app = await launchBlank(), range = app.get('total-range');
   range.value = '600'; range.fire('input');
   app.edit('An edit before the range change event.');
   range.value = '700'; range.fire('input'); range.fire('change');
@@ -600,12 +893,13 @@ test('connection saves are serialized while a response is pending', async () => 
 
 test('import cannot submit the previous text while a selected file is loading', async () => {
   const app = await launch(), input = app.get('import-file');
+  const before = app.project();
   app.get('import-text').value = 'Previous text';
   let complete;
   input.files = [{ name: 'next.md', size: 30, text: () => new Promise(resolve => { complete = resolve; }) }];
   const reading = input.fire('change');
   app.get('import-form').fire('submit');
-  assert.equal(app.project().sections[0].text, '');
+  assert.deepEqual(app.project(), before);
   assert.match(app.get('import-message').textContent, /finish loading/);
   complete('Selected file text'); await reading;
   app.get('import-form').fire('submit');
@@ -736,7 +1030,7 @@ test('unlocking beside a slider enables the next target rewrite without acceptin
 test('both below-target and above-target previews report the deviation and remain editorially acceptable', async () => {
   for (const words of [80, 120]) {
     const app = await launch();
-    app.importText('source '.repeat(100)); await app.configure();
+    app.importText('source '.repeat(100), {cards:false}); await app.configure();
     app.respond(async () => response({ sections: [{ id: 'section-1', text: 'draft '.repeat(words) }] }));
     await app.get('rewrite').click();
     assert.match(app.get('budget-status').textContent, new RegExp(`20 ${words < 100 ? 'below' : 'above'} target`));
@@ -750,7 +1044,7 @@ test('both below-target and above-target previews report the deviation and remai
 
 test('matching the total still exposes incorrect section proportions and protected target gaps', async () => {
   const app = await launch();
-  app.importText('# Background\n' + 'background '.repeat(50) + '\n# Methods\n' + 'method '.repeat(50));
+  app.importText('# Background\n' + 'background '.repeat(50) + '\n# Methods\n' + 'method '.repeat(50), {cards:false});
   await app.configure();
   app.respond(async () => response({ sections: [{ id: 'section-1', text: 'background '.repeat(90) }, { id: 'section-2', text: 'method '.repeat(10) }] }));
   await app.get('rewrite').click();
@@ -792,7 +1086,7 @@ test('a custom empty Conclusion section gets a positive target and generates fro
 });
 
 test('a blank draft requires source or an explicit writing brief before model generation', async () => {
-  const app = await launch(); await app.configure();
+  const app = await launchBlank(); await app.configure();
   await app.get('rewrite').click();
   assert.equal(app.requests.filter(r => r.url === '/api/rewrite').length, 0);
   assert.match(app.get('rewrite-status').textContent, /source text or.*writing brief/i);
@@ -841,4 +1135,170 @@ test('a large exported project can be read back through the file picker with bot
   assert.match(imported.get('import-message').textContent, /Loaded/);
   imported.get('import-form').fire('submit');
   assert.deepEqual(imported.project(), D.validate(state));
+});
+
+test('a funded exchange stages both sides, links the packed addition to review, and survives reload', async () => {
+  const D = require('../web/document.js');
+  const original = 'A careful pilot used a larger sample.';
+  const compact = 'A careful pilot.';
+  const addition = 'Tasks were counterbalanced.';
+  let state = D.importText('# Background\n' + original + '\n# Method\nTwo groups.');
+  state = D.addUnit(state, {sectionId:'section-1', text:original, priority:'required'});
+  state = D.updateUnit(state, 'unit-1', {variants:[compact, '', '', original], keepPhrase:'careful'});
+  const app = await launch(new Map([[STORAGE, D.serialize(state)]]));
+  app.get('content-note').click();
+  app.get('content-note-text').value = addition;
+  app.get('content-note-form').fire('submit');
+  app.get('content-destination').value = 'section-2';
+  app.get('content-destination').fire('change');
+  app.get('content-preview').click();
+  assert.equal(app.get('content-stage').disabled, true);
+  const donor = app.get('donor-unit-1');
+  assert.doesNotMatch(donor.innerHTML, /Move to inventory/);
+  donor.value = '0';
+  donor.fire('change');
+  assert.equal(app.get('content-stage').disabled, false);
+  assert.ok(app.get('content-prose').textContent.includes(addition));
+  app.get('content-stage').click();
+  const staged = app.project();
+  assert.deepEqual(staged.sections, state.sections);
+  assert.equal(D.workingText(staged, 'section-1').trim(), compact);
+  assert.ok(D.workingText(staged, 'section-2').includes(addition));
+  const inserted = articleSection(app, 'section-2').querySelector('[data-article-unit="unit-2"][data-select-section]');
+  inserted.click();
+  assert.equal(app.get('review-section').value, 'section-2');
+  assert.equal(app.get('change-review').querySelector('.selected').dataset.reviewIndex, inserted.dataset.selectPart);
+  assert.equal(app.document.querySelector('[data-content-card="unit-2"]').attributes['aria-pressed'], 'true');
+  app.get('accept-all').click();
+  const reopened = await launch(app.storage);
+  const accepted = reopened.project();
+  assert.equal(accepted.draft, null);
+  assert.equal(accepted.sections[0].text.trim(), compact);
+  assert.equal(accepted.units[0].keepPhrase, 'careful');
+  await reopened.configure();
+  const pilot = 'The pilot was careful.';
+  const method = 'The groups completed tasks in counterbalanced order.';
+  reopened.respond(async () => response({ sections: [
+    { id: 'section-1', text: pilot, anchors: [{id:'unit-1', text:pilot}] },
+    { id: 'section-2', text: method, anchors: [{id:'unit-2', text:method}] }
+  ] }));
+  await reopened.get('rewrite').click();
+  const request = JSON.parse(reopened.requests.find(req => req.url === '/api/rewrite').body);
+  assert.deepEqual(request.sections.map(s => s.constraints.keep), [[], []]);
+  assert.deepEqual(request.sections[0].constraints.cards, [
+    {id:'unit-1', wording:compact, source:compact, priority:'required', keepPhrase:'careful'}
+  ]);
+  assert.deepEqual(request.sections[1].constraints.cards, [
+    {id:'unit-2', wording:addition, source:addition, priority:'flexible', keepPhrase:''}
+  ]);
+  assert.equal(reopened.project().sections[0].text, accepted.sections[0].text);
+  const card = reopened.document.querySelector('[data-content-card="unit-2"]');
+  card.click();
+  assert.equal(reopened.get('content-wording').textContent, method);
+  assert.ok(articleSection(reopened, 'section-2').querySelector('[data-article-unit="unit-2"]'));
+  reopened.get('accept-all').click();
+  const reviewed = await launch(reopened.storage);
+  const next = D.contentConstraints(reviewed.project())['section-2'].cards[0];
+  assert.equal(next.wording, method);
+  assert.equal(next.source, addition);
+  const shelved = D.acceptAll(D.applyContent(reviewed.project(), [{id:'unit-2', sectionId:null}]));
+  const inventory = await launch(new Map([[STORAGE, D.serialize(shelved)]]));
+  inventory.document.querySelector('[data-content-card="unit-2"]').click();
+  assert.equal(inventory.get('content-wording').textContent, method);
+  inventory.get('content-destination').value = 'section-1';
+  inventory.get('content-destination').fire('change');
+  inventory.get('content-preview').click();
+  assert.ok(inventory.get('content-prose').textContent.includes(method));
+});
+
+test('a flexible card omitted to meet its target can be restored from its inspector', async () => {
+  const D = require('../web/document.js');
+  const detail = 'Readers compared floors and seat counts.';
+  let state = D.importText('# Background\nOn mobile. ' + detail);
+  state = D.addUnit(state, {sectionId:'section-1', text:detail});
+  const app = await launch(new Map([[STORAGE, D.serialize(state)]]));
+  await app.configure();
+  app.respond(async () => response({ sections: [
+    {id:'section-1', text:'On mobile.', anchors:[{id:'unit-1', text:''}]}
+  ] }));
+  await app.get('rewrite').click();
+  app.document.querySelector('[data-content-card="unit-1"]').click();
+  assert.equal(D.unitCoverage(app.project(), 'unit-1').status, 'omitted');
+  app.get('accept-all').click();
+  app.get('content-repack').click();
+  assert.ok(app.get('content-prose').textContent.includes(detail));
+  app.get('content-stage').click();
+  assert.equal(D.unitCoverage(app.project(), 'unit-1').text, detail);
+  assert.equal(app.project().sections[0].text, 'On mobile.');
+});
+
+test('Content Exchange opens from the workspace and funds a new inventory note across sections', async () => {
+  const D = require('../web/document.js');
+  const background = 'Students looked for a study room near their next class.';
+  const detail = 'Everyone tried both layouts.';
+  let state = D.importText('# Background\n' + background + '\n# Methods\nWe observed the task.');
+  state = D.addUnit(state, { sectionId:'section-1', text:background });
+  state = D.updateUnit(state, 'unit-1', { variants:['Students searched.', '', '', background] });
+  const app = await launch(new Map([[STORAGE, D.serialize(state)]]));
+  app.get('content-exchange').click();
+  app.get('content-exchange-add-note').click();
+  app.get('content-note-text').value = detail;
+  app.get('content-note-form').fire('submit');
+  app.get('content-exchange-destination').value = 'section-2';
+  app.get('content-exchange-destination').fire('change');
+  assert.equal(app.get('content-stage').disabled, true);
+  const funding = app.document.querySelector('[data-content-funding]');
+  assert.ok(funding);
+  funding.click();
+  assert.equal(app.get('content-stage').disabled, false);
+  assert.ok(app.get('content-prose').textContent.includes(detail));
+  app.get('content-stage').click();
+  const working = app.project();
+  assert.deepEqual(working.sections, state.sections);
+  assert.ok(D.workingText(working, 'section-2').includes(detail));
+  assert.ok(D.counts(working).working <= working.budget);
+});
+
+test('exchange presets offer distinct complete reductions and let the writer compare them before review', async () => {
+  const D = require('../web/document.js');
+  const cards = [
+    ['Background', 'Small screens make it hard to compare room names, floor numbers, and seats while remembering which rooms were checked.', 'flexible', 'Readers compare rooms.', 'Readers compare rooms and remember earlier choices.'],
+    ['Results', 'Eighteen students chose the intended room using the map on their first attempt, compared with twelve using the list in this simulation.', 'required', 'Maps led in this simulation.', 'More students chose correctly with the map in this simulation.'],
+    ['Conclusion', 'A floor map may help readers rule out distant rooms when rooms on different floors have similar names.', 'optional', 'Maps may clarify distance.', 'Maps may help readers rule out distant rooms.']
+  ];
+  const detail = 'Twelve participants tried the list first, and the other twelve tried the map first.';
+  let state = D.importText(cards.map(([title, full]) => '# ' + title + '\n' + full).join('\n'));
+  cards.forEach(([, full, priority, minimal, concise], index) => {
+    state = D.addUnit(state, {sectionId:'section-' + (index + 1), text:full, priority});
+    state = D.updateUnit(state, 'unit-' + (index + 1), {variants:[minimal, concise, '', full],
+      keepPhrase:priority === 'required' ? 'in this simulation' : ''});
+  });
+  state = D.addUnit(state, {sectionId:null, text:detail});
+  state = D.setBudget(state, D.counts(state).working - 14);
+  const app = await launch(new Map([[STORAGE, D.serialize(state)]]));
+  app.get('content-exchange').click();
+  const choices = app.document.querySelectorAll('[data-content-funding]');
+  assert.equal(choices.length, 3);
+  const stages = new Set();
+  let selectedPreview;
+  for (const choice of choices) {
+    choice.click();
+    assert.equal(choices.filter(item => item.attributes['aria-pressed'] === 'true').length, 1);
+    assert.equal(choice.attributes['aria-pressed'], 'true');
+    const reductions = app.document.querySelectorAll('[data-content-donor]')
+      .filter(input => input.value !== 'keep').map(input => input.value === 'shelf'
+        ? {id:input.dataset.contentDonor, sectionId:null} : {id:input.dataset.contentDonor, level:Number(input.value)});
+    stages.add(JSON.stringify(reductions));
+    selectedPreview = D.previewContent(state, [{id:'unit-4', sectionId:'section-1'}, ...reductions]);
+    assert.ok(selectedPreview.afterWords <= state.budget);
+    assert.ok(app.get('content-projection').textContent.includes(selectedPreview.afterWords + ' / ' + state.budget));
+    assert.equal(app.get('content-stage').disabled, false);
+  }
+  assert.equal(stages.size, 3);
+  assert.deepEqual(app.project(), state);
+  app.get('content-stage').click();
+  assert.equal(D.counts(app.project()).working, selectedPreview.afterWords);
+  assert.equal(D.unitCoverage(app.project(), 'unit-4').sectionId, 'section-1');
+  app.get('undo').click();
+  assert.deepEqual(app.project(), state);
 });

@@ -2,7 +2,13 @@
 
 WordShift is a local writing workspace for expanding and shortening text toward desired word counts. Import a draft, set section targets and proportions, add missing sections, and review each proposed addition or deletion before it becomes part of your draft.
 
-The original prepared-content prototype is preserved in [`demo/`](demo/README.md). The main workspace starts empty and works with your own sections and text.
+On first visit, the manuscript opens with a fictional grant abstract at 228 words and a 180-word limit. Drag the right edge of a section toward the left to try a shorter wording. Keep dragging to move a removable passage onto the shelf. The bar and manuscript show the same working draft, and **Undo** restores the previous gesture.
+
+Drag a shelf card into a section to put its wording into the manuscript. Drop it on the dashed end of the bar to create a section. Focus or hover over a shelf card to read the excluded passage. **Show changes** and the review desk let you compare the working and accepted wording before accepting a revision.
+
+**Import** opens your own text, Markdown, or project JSON. For plain text and Markdown, **Make sentences draggable** creates cards from complete, identifiable sentences. Some sentences have local shorter forms. You can add your own detail levels or request suggestions from a connected model. A project file restores its saved cards and protections. Subsequent visits reopen your saved workspace. **Load example** and **New document** are available for switching manuscripts.
+
+The earlier preset prototype is preserved in [`demo/`](demo/README.md).
 
 ## Run locally
 
@@ -26,13 +32,34 @@ Use **Test connection**, then **Save connection**. Testing checks the entered se
 
 The local server forwards requests using the provider's [chat completions interface](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create). Compatible providers can differ in supported models and response formats. The connection check uses the provider's models endpoint where supported; a successful check does not guarantee that every model can complete a rewrite.
 
+## Allocate content under a shared budget
+
+1. **Capture a passage.** Select unique wording within one section of the full article and choose **Make content card**. **Add a note** saves new material on the inventory shelf. **Copy to inventory** also lets you reuse a fragment from the Review Desk shelf. A click on a packed passage selects its card. **Show in article** locates the corresponding wording.
+2. **Choose its detail.** In **Edit detail levels**, enter Minimal, Concise, Detailed, or Full versions and describe which information each contains. You can ask a connected model to suggest alternatives from the Full text. Review the suggestions before saving them. For a qualification or figure, enter an exact phrase that each usable version must contain. Use **Must keep** for a packed unit that must stay in the article. Its wording can still be shortened while preserving the phrase. Use **Lock card** to freeze its current wording, level, and placement.
+3. **Pack and exchange.** Open **Content Exchange** at the top of the Content workspace. Pick an inventory card and its destination, or add the information you want to include. Under **Choose what makes room**, compare up to three plans built from your cards and their saved detail levels. A plan can shorten passages, move a card to inventory, or spread reductions across sections. Select a plan to preview the changes and projected total, or customize the reductions yourself. You can also drag cards between sections or use their destination and position menus. In **Redistribute**, an exchange can use spare capacity or reduce an existing overage. An exchange that grows the overage needs further reductions. **Free growth** permits an over-target preview. Section generation targets stay under the author's control.
+4. **Review and reuse.** Choose **Send to Review Desk** to stage the entire exchange. Accept or reject the wording there, edit the text manually, or undo the exchange. Project export and browser autosave preserve cards, wording levels, placements, and protection settings. If manual edits or review change an anchor, reconnect its card to identifiable wording or remove the card to release its constraints. Removing a card leaves the prose in place.
+
+Packing and author-written levels work locally. Requesting suggested levels sends the selected Full wording and its protected phrase to the configured provider. **Generate to targets** uses each packed card's settings when drafting its section.
+
+| Card setting | What happens during a rewrite |
+| --- | --- |
+| **Flexible** | The model can rephrase, shorten, or omit the card to meet the target. An omitted card keeps its saved wording and can be packed again. |
+| **Optional** | The model can rephrase the card or cut it first when space is tight. |
+| **Must keep** | The draft must retain the information in the selected detail level, including quantities, comparisons, and qualifications. The model can change the wording. |
+| **Protected phrase** | The specified phrase must appear verbatim in the passage for that card, including on Flexible and Optional cards. |
+| **Lock card** | The card keeps its current wording verbatim in its section. Multiple locked passages keep their order. |
+
+The workspace sends the selected source wording, its current passage, and relevant exclusions to the configured provider. It checks locks and protected phrases literally. When a Must keep passage is rewritten, a separate model check compares the candidate with the selected source. The review desk shows the proposed prose, and **Show in article** locates the passage associated with a card. Check the meaning before accepting. Card checks and repairs can use additional provider calls.
+
+For a document with cards that need meaning or passage checks, a section targeting up to 120 words can receive two extra attempts to meet its length and content requirements. The model can reserve space for exact wording and let the workspace insert the original passage. If repeated paraphrases lose Must keep information, a final attempt uses the selected source wording and asks the model to write around it. The workspace counts the assembled prose and checks the cards again before staging it for review.
+
 ## Edit and review
 
 1. Import a `.txt`, `.md`, or exported project JSON file, or start with a writing brief. Imported section targets start at their existing word counts. Set the total target and adjust each section's target using its controls or the boundaries between sections. **Redistribute** keeps the total constant; **Free growth** changes the total as a section grows or shrinks.
 2. Lock sections whose allocation and wording must remain fixed. The model receives them as context but is instructed to return revisions only for unlocked sections.
 3. Choose **Add a section**, enter any title (for example, Conclusion) and a target, then generate its text from the whole document and writing brief. Existing and new sections use the same target controls. A blank document needs a writing brief or source text before generation.
 4. Choose **Generate to targets**, or enable automatic requests after target changes. Targets update as you drag; text suggestions update after you release the control and the model responds. Automatic requests wait until a drag finishes or changes settle. Superseded requests are cancelled and stale results are discarded. Each completed rewrite shows all pending changes and selects the first refreshed change so a previous section filter cannot hide the new result. If the model returns the same wording, the status says so.
-5. Read every section together in **Full article preview**, beside **The review desk**. Additions are highlighted and removals struck through; the summary reports pending additions/deletions and working/accepted word counts. Working counts include proposed additions and omit proposed deletions. Accepting or rejecting a fragment updates the complete article immediately, without a model request or resetting its reading position. The article always includes all sections, even when the review desk is filtered. Click a marked passage to select its review card, or turn off **Show changes** to read the working text without markup. The two panes scroll independently; narrow phone screens show them above and below each other. Use **Edit section text and settings** beneath the panes for manual text and titles. Returned text never replaces the draft automatically, and a provider error leaves it intact. You can explicitly accept a preview above or below target.
+5. Read all sections in **Live manuscript**. Turn on **Show changes** to see additions and deletions, or open **Review desk** to compare and decide on individual fragments. The working word count includes proposed additions and excludes proposed deletions. Each decision updates the text immediately. Use **Edit section text and settings** to edit section titles and accepted wording.
 6. Accepting, rejecting, manually editing, or restoring wording never locks an entire section. Change the total or section targets to request another revision; suggestions stay separate from the accepted text until reviewed. Only **Lock** beside a section target prevents changes to that section's allocation and generated wording. Unlock it to revise it again. Older projects' automatic wording protection is cleared when opened, while explicit locks, text, targets, pending suggestions, and Shelf entries are preserved. Export text for a readable copy or project JSON to preserve the editable workspace.
 7. Open **Shelf** to revisit accepted deletions and rejected additions. **Restore to preview** appends the exact omitted wording to the chosen unlocked section as a new suggestion. Review its effect on the section targets before accepting it. Removing a shelf item or restoring it can be undone during the session. The shelf autosaves and travels with project exports, including projects whose original sections have been removed.
 
@@ -48,7 +75,7 @@ OpenAI models such as `gpt-6-luna` and `gpt-4o-mini` can be configured for low-c
 
 Draft text and pending review decisions autosave in this browser's local storage. That storage can contain private prose and remains on the device until replaced or cleared. Browser cleanup, private browsing, or a changed local address can make saved work unavailable. Export project backups for anything you need to keep. **New document** replaces the saved workspace after confirmation; its session Undo history remains in memory until refresh. An unreadable saved workspace is preserved for recovery until you explicitly import or start a new document.
 
-The API key is held only in the local server process's memory. It is not saved in browser storage, project files, exports, or application logs. Restarting the server clears it, so enter it again for the next session. Rewrite requests send the document, including locked sections as context, its targets, and your instructions to the configured provider. Choose an endpoint you trust with that content.
+The API key is held only in the local server process's memory. It is not saved in browser storage, project files, exports, or application logs. Restarting the server clears it, so enter it again for the next session. Rewrite requests send the document, including locked sections as context, its targets, its content constraints, and your instructions to the configured provider. Choose an endpoint you trust with that content.
 
 ## Verify and develop
 

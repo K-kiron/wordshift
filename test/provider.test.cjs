@@ -6,7 +6,7 @@ const http = require('node:http');
 const https = require('node:https');
 const dns = require('node:dns');
 const { once } = require('node:events');
-const { validateConnection, validateRewrite, publicConnection, rewrite, testConnection } = require('../lib/provider.cjs');
+const { validateConnection, validateRewrite, publicConnection, rewrite, testConnection, contentVariants } = require('../lib/provider.cjs');
 
 const document = () => ({ budget: 100, instructions: 'Use clear language.', sections: [
   { id: 'open', title: 'Summary', text: 'The measured rate was 12%.', target: 4, locked: false },
@@ -26,6 +26,273 @@ function respond(res, content, extra = {}) {
   res.writeHead(200, { 'Content-Type': 'application/json' });
   res.end(JSON.stringify({ choices: [{ message: { content } }], ...extra }));
 }
+
+function packedDocument(target, cards, text, keep = []) {
+  return { budget: target, instructions: '', sections: [{ id: 'open', title: 'Results', locked: false, target, text, constraints: { keep, omit: [], cards } }] };
+}
+
+async function cardProvider(t, draft, review, groups = () => ({ sections: [] }), gaps = () => ({ sections: [] })) {
+  return upstream(t, async (req, res) => {
+    let body = '';
+    for await (const chunk of req) body += chunk;
+    const input = JSON.parse(JSON.parse(body).messages[1].content);
+    const response = input.generation
+      ? { sections: [{ id: 'open', text: draft(input.generation) }] }
+      : input.groupSizes ? groups(input) : input.fixedPassages ? gaps(input) : { cards: review(input) };
+    respond(res, JSON.stringify(response), { usage: { total_tokens: 9, private: 'ignore' } });
+  });
+}
+
+test('paraphrased and omitted cards are aligned to the candidate, including repeated protected phrases', async t => {
+  const required = { id: 'unit-1', priority: 'required', source: 'Only 18 of the students selected the intended room on the first try.', wording: '18 students succeeded.', keepPhrase: '' };
+  const flexible = { id: 'unit-2', priority: 'flexible', source: 'The seating map shows available seats on every floor.', wording: 'The map includes seating information.', keepPhrase: 'seats' };
+  const optional = { id: 'unit-3', priority: 'optional', source: 'The students used their phones.', wording: 'They carried phones.', keepPhrase: '' };
+  const cards = [required, flexible, optional];
+  const first = 'On their first attempt, only eighteen students chose the intended room.';
+  const second = 'Free seats appear throughout the map.';
+  const text = `Locked wording. ${first} ${second} More seats appeared later.`;
+  const connection = await cardProvider(t, () => text, input => {
+    assert.deepEqual(input.occupied, ['Locked wording.']);
+    assert.equal(input.candidate, text);
+    assert.equal(input.cards[0].source, required.source);
+    return [{ id: optional.id, preserved: false, quote: '' }, { id: flexible.id, preserved: true, quote: second }, { id: required.id, preserved: true, quote: first }];
+  });
+  const result = await rewrite(connection, packedDocument(23, cards, 'Locked wording. ' + required.wording + ' ' + flexible.wording, ['Locked wording.']));
+  assert.deepEqual(result.sections, [{ id: 'open', text, anchors: [{ id: required.id, text: first }, { id: flexible.id, text: second }, { id: optional.id, text: '' }] }]);
+  assert.equal(result.lengths[0].met, true);
+  assert.deepEqual(result.usage, { total_tokens: 18 });
+});
+
+test('an independently rejected Must keep paraphrase receives one source-grounded repair', async t => {
+  const source = 'Only twelve students improved during the second trial.';
+  const card = { id: 'unit-1', priority: 'required', source, wording: '', keepPhrase: '' };
+  const incomplete = 'The twelve students improved their performance.';
+  const complete = 'During trial two, only twelve students improved.';
+  let failRepair = false, inventedEvidence = false;
+  const repairs = [];
+  const connection = await cardProvider(t, gen => {
+    if (!gen.repair) return incomplete;
+    repairs.push(gen);
+    return failRepair ? incomplete : complete;
+  }, input => {
+    const preserved = input.candidate === complete;
+    return [{ id: card.id, preserved, quote: inventedEvidence ? 'test-secret-only' : input.candidate }];
+  });
+  const input = packedDocument(7, [card], 'A previous short version.');
+  const result = await rewrite(connection, input);
+  assert.equal(repairs.length, 1);
+  assert.equal(repairs[0].previousDraft, incomplete);
+  assert.match(repairs[0].repair, /Results, card unit-1.*Must keep/);
+  assert.deepEqual(result.sections[0].anchors, [{ id: card.id, text: complete }]);
+  assert.equal(result.usage.total_tokens, 36);
+  failRepair = true;
+  await assert.rejects(rewrite(connection, input), { code: 'content_constraint_mismatch', status: 422 });
+  assert.equal(repairs.length, 2);
+  failRepair = false; inventedEvidence = true;
+  await assert.rejects(rewrite(connection, input), error => error.code === 'content_constraint_mismatch' && !error.message.includes(connection.apiKey));
+  assert.equal(repairs.length, 3);
+});
+
+test('a literal source fragment in changed context still needs a semantic check', async t => {
+  const source = 'twelve students improved';
+  const card = { id: 'unit-1', priority: 'required', source, wording: source, keepPhrase: '' };
+  let reviews = 0;
+  const connection = await cardProvider(t, () => 'There is no evidence that twelve students improved.', () => {
+    reviews++;
+    return [{ id: card.id, preserved: false, quote: source }];
+  });
+  await assert.rejects(rewrite(connection, packedDocument(9, [card], source)), { code: 'content_constraint_mismatch' });
+  assert.equal(reviews, 2);
+});
+
+test('a real quote with changed quantities cannot satisfy a Must keep card', async t => {
+  const source = 'Eighteen students succeeded on the map; eleven succeeded on the list.';
+  const card = { id: 'unit-1', source, wording: source, keepPhrase: '', priority: 'required' };
+  const swapped = 'Eleven students succeeded on the map; eighteen succeeded on the list.';
+  const connection = await cardProvider(t, () => swapped, ({ candidate, cards }) => {
+    assert.equal(cards[0].source, source);
+    assert.ok(candidate === swapped || candidate === source);
+    return [{ id: card.id, preserved: false, quote: candidate }];
+  });
+  await assert.rejects(rewrite(connection, packedDocument(12, [card], source)), { status: 422, code: 'content_constraint_mismatch' });
+});
+
+test('a moved flexible card may return to its selected wording only in the assigned destination', async t => {
+  const source = 'Readers compare room names and available seats.';
+  const wording = 'Readers compare rooms.';
+  const id = 'unit-1', card = { id, priority: 'flexible', source, wording, keepPhrase: '' };
+  const input = packedDocument(7, [card], wording);
+  input.sections.unshift({ id: 'old', title: 'Background', locked: false, text: '', target: 0, constraints: { keep: [], omit: [source] } });
+  const destination = input.sections[1];
+  destination.title = 'Conclusion';
+  const connection = await cardProvider(t, () => source, () => [{ id, preserved: true, quote: source }]);
+  const result = await rewrite(connection, input);
+  assert.deepEqual(result.sections[1], { id: 'open', text: source, anchors: [{ id, text: source }] });
+  destination.constraints.omit.push(source);
+  await assert.rejects(rewrite(connection, input), { code: 'content_constraint_mismatch' });
+  destination.constraints = { keep: [], omit: [], cards: [] };
+  await assert.rejects(rewrite(connection, input), { code: 'content_constraint_mismatch' });
+});
+
+test('counted short-section corrections retain the closest valid draft and preserve paragraph spacing', async t => {
+  const card = { id: 'unit-1', priority: 'flexible', source: 'Rooms have windows.', wording: '', keepPhrase: '' };
+  const baseline = 'Circle 24. These maps display the room names and numbers for all students to compare.';
+  let allowRepair = true;
+  const corrections = [];
+  const connection = await cardProvider(t, () => baseline, () => [{ id: card.id, preserved: false, quote: '' }], input => {
+    corrections.push(input);
+    assert.deepEqual(input.groupSizes, [5, 3]);
+    const first = allowRepair && input.repair ? ['Circle', '24.\n\n'] : ['See', 'numbers.\n\n'];
+    return { separator: ' ', groups: [[...first, 'The', 'full', 'map'], ['shows', 'room', 'numbers.']] };
+  });
+  const input = packedDocument(8, [card], baseline, ['Circle 24.']);
+  const result = await rewrite(connection, input);
+  assert.equal(result.sections[0].text, 'Circle 24.\n\nThe full map shows room numbers.');
+  assert.equal(result.lengths[0].actual, 8);
+  assert.equal(corrections.length, 2);
+  assert.match(corrections[1].repair, /locked wording/);
+  allowRepair = false;
+  const fallback = await rewrite(connection, input);
+  assert.equal(fallback.sections[0].text, baseline);
+  assert.equal(fallback.lengths[0].met, false);
+});
+
+test('short constrained sections can recover after two verbatim misses using server-filled literal slots', async t => {
+  const card = { id: 'unit-3', priority: 'required', keepPhrase: 'in this simulation',
+    source: 'In total 18 students chose the correct room in this simulation.', wording: '18 succeeded in this simulation.' };
+  const lock = 'Results follow.';
+  const incomplete = 'Results follow. Here 18 students chose the correct room.';
+  const valid = '18 students chose the correct room in this simulation.';
+  let groupCalls = 0, omitFact = false;
+  const connection = await cardProvider(t, () => incomplete, ({ candidate }) =>
+    [{ id: card.id, preserved: !omitFact && candidate.includes(valid), quote: candidate.includes(valid) ? valid : '' }], input => {
+    groupCalls++;
+    assert.deepEqual(input.literalSlots, [{ id: 0, text: lock, wordCount: 2 }, { id: 1, text: card.keepPhrase, wordCount: 3 }]);
+    assert.equal(input.remainingWords, 6);
+    if (groupCalls === 1) {
+      assert.match(input.repair, /Results, card unit-3.*protected phrase/);
+      // An unknown index may never inject text or escape in the returned draft.
+      return { separator: ' ', groups: [[{ literal: 9 }]] };
+    }
+    const students = omitFact ? ['Some', 'people'] : ['18', 'students'];
+    // Keep the pre-punctuated lock and the three-word protected phrase byte-for-byte.
+    return { separator: ' ', groups: [[{ literal: 0, suffix: '.' }, '.', ...students, 'chose'],
+      ['the', 'correct', 'room', 'in', { literal: 1 }, '.']] };
+  });
+  const input = packedDocument(11, [card], lock + ' ' + card.wording, [lock]);
+  const proposal = await rewrite(connection, input);
+  assert.deepEqual(proposal.sections[0], { id: 'open', text: lock + ' ' + valid, anchors: [{ id: card.id, text: valid }] });
+  assert.equal(proposal.lengths[0].actual, 11);
+  assert.equal(groupCalls, 2);
+  omitFact = true;
+  await assert.rejects(rewrite(connection, input), error => error.status === 422 && /Must keep information/.test(error.message));
+  assert.equal(groupCalls, 4);
+});
+
+test('a counted 52-word conclusion ending in "was not" cannot displace a complete draft', async t => {
+  const opening = ('On a small screen readers compare room names floors and seat counts while remembering which rooms they have checked. ' +
+    'The room map gives students a different way to follow those details, and the room list displays comparable information. ' +
+    'Because the study involved a simulated task, transfer to actual room searches').split(/\s+/u).slice(0, 50);
+  assert.equal(opening.length, 50);
+  const unfinished = [...opening, 'was', 'not'];
+  const complete = [...opening, 'remains', 'uncertain.'];
+  const baseline = complete.join(' ') + ' A longer study might examine searches across campus buildings.';
+  const card = { id: 'unit-1', source: 'Rooms have windows.', wording: '', keepPhrase: '', priority: 'optional' };
+  let correct = false, attempts = [];
+  const connection = await cardProvider(t, () => baseline, () => [{ id: card.id, preserved: false, quote: '' }], input => {
+    attempts.push(input);
+    return { separator: ' ', groups: [correct && input.repair ? complete : unfinished] };
+  });
+  const input = packedDocument(52, [card], baseline);
+  const fallback = await rewrite(connection, input);
+  assert.equal(attempts.length, 2);
+  assert.match(attempts[1].repair, /last sentence was cut off/);
+  assert.equal(fallback.sections[0].text, baseline);
+  assert.equal(fallback.lengths[0].met, false);
+  correct = true; attempts = [];
+  const corrected = await rewrite(connection, input);
+  assert.equal(attempts.length, 2);
+  assert.equal(corrected.sections[0].text, complete.join(' '));
+  assert.equal(corrected.lengths[0].actual, 52);
+});
+
+test('after semantic repair fails, freeze only the selected information and independently check the completed gaps', async t => {
+  const source = 'Eighteen students chose the intended room with the map and eleven did so with the list on their very first attempt in this simulation.';
+  const card = { id: 'unit-3', priority: 'required', keepPhrase: 'in this simulation', source, wording: source };
+  const invalid = 'The map and list worked well in this simulation.';
+  const addition = 'All students tried both displays.';
+  const accepted = source + ' ' + addition;
+  let mode = 'valid', seen = [];
+  const connection = await cardProvider(t, () => invalid, ({ candidate }) => {
+    seen.push(candidate);
+    return [{ id: card.id, preserved: candidate === source || candidate === accepted, quote: source }];
+  }, () => ({ separator: ' ', groups: [invalid.split(' ')] }), input => {
+    assert.deepEqual(input.fixedPassages, [source], 'the included protected phrase must not be charged twice');
+    assert.equal(input.remainingWords, 5);
+    if (mode === 'malformed') return { sections: [] };
+    return { separator: ' ', gaps: mode === 'contradictory' ? ['This never happened.', ''] : ['', addition] };
+  });
+  const input = packedDocument(29, [card], source + ' ' + addition);
+  const result = await rewrite(connection, input);
+  assert.equal(result.sections[0].text, accepted);
+  assert.equal(result.lengths[0].actual, 29);
+  assert.deepEqual(result.sections[0].anchors, [{ id: card.id, text: source }]);
+  assert.ok(seen.includes(invalid) && seen.includes(accepted));
+  for (mode of ['contradictory', 'malformed']) {
+    seen = [];
+    const fallback = await rewrite(connection, input);
+    assert.equal(fallback.sections[0].text, source);
+    assert.equal(fallback.lengths[0].actual, 24);
+    assert.equal(fallback.lengths[0].met, false);
+    assert.ok(seen.includes(source));
+    if (mode === 'contradictory') assert.ok(seen.includes('This never happened. ' + source));
+  }
+});
+
+test('counted corrections support native unspaced text and recompute Unicode word counts', async t => {
+  const targetText = '学生比较房间。';
+  const { count } = require('../web/document.js');
+  const target = count(targetText);
+  const baseline = targetText.repeat(6);
+  const card = { id: 'unit-1', priority: 'optional', source: '手机。', wording: '', keepPhrase: '' };
+  const connection = await cardProvider(t, () => baseline, () => [{ id: card.id, preserved: false, quote: '' }],
+    () => ({ separator: '', groups: [['学生', '比较', '房间。']] }));
+  const result = await rewrite(connection, packedDocument(target, [card], baseline));
+  assert.equal(result.sections[0].text, targetText);
+  assert.equal(result.lengths[0].actual, target);
+});
+
+test('a Must keep wording lock preserves its meaning in surrounding prose without producing an extra anchor', async t => {
+  const wording = '12 students improved';
+  const card = { id: 'unit-1', source: 'Exactly 12 students improved during the second trial.', wording };
+  let fixed = false;
+  const valid = 'During trial two, exactly 12 students improved.';
+  const connection = await cardProvider(t, () => fixed ? valid : 'It is false that 12 students improved.', input => {
+    assert.deepEqual(input.occupied, [wording]);
+    assert.deepEqual(input.cards, [{ id: card.id, source: card.source, priority: 'required', lockedWording: wording }]);
+    return [{ id: card.id, preserved: input.candidate === valid, quote: input.candidate }];
+  });
+  const input = packedDocument(8, [], wording, [wording]);
+  input.sections[0].constraints.lockedCards = [card];
+  await assert.rejects(rewrite(connection, input), error => error.code === 'content_constraint_mismatch' && /unit-1.*Must keep/.test(error.message));
+  fixed = true;
+  assert.deepEqual((await rewrite(connection, input)).sections, [{ id: 'open', text: valid }]);
+});
+
+test('a missing literal phrase triggers repair even for a flexible card; zero targets only allow omittable cards', async t => {
+  const source = 'The map lists ten available seats.';
+  const card = { id: 'unit-1', priority: 'flexible', source, wording: source, keepPhrase: 'ten available seats' };
+  let calls = 0;
+  const connection = await cardProvider(t, gen => { calls++; return gen.repair ? source : 'The map lists ten free chairs.'; }, () => { throw Error('unexpected review'); });
+  const result = await rewrite(connection, packedDocument(6, [card], source));
+  assert.deepEqual(result.sections[0].anchors, [{ id: card.id, text: source }]);
+  assert.equal(calls, 2);
+  await assert.rejects(rewrite(connection, packedDocument(0, [card], source)), { code: 'invalid_request' });
+  await assert.rejects(rewrite(connection, packedDocument(0, [{ ...card, keepPhrase: '', priority: 'required' }], source)), { code: 'invalid_request' });
+  const omitted = await rewrite(connection, packedDocument(0, [{ ...card, keepPhrase: '' }], source));
+  assert.deepEqual(omitted.sections, [{ id: 'open', text: '', anchors: [{ id: card.id, text: '' }] }]);
+  assert.equal(calls, 2);
+});
 
 test('connection settings allow public HTTPS or local HTTP and expose no key', () => {
   const connection = validateConnection({ baseUrl: ' https://api.example.com/v1/ ', model: ' model-name ', apiKey: ' secret ' });
@@ -140,6 +407,50 @@ test('GPT-6 Luna requests JSON with reasoning disabled only on the canonical Ope
   }
   await rewrite({ ...local, model: 'gpt-6-luna' }, document());
   assert.deepEqual(Object.keys(received.at(-1)).sort(), ['messages', 'model', 'stream']);
+});
+
+test('every canonical Luna JSON-mode operation explicitly requests JSON, including word groups and semantic review', async t => {
+  const operations = new Set();
+  const received = [];
+  const source = 'Students picked rooms.';
+  const local = await upstream(t, async (req, res) => {
+    let body = '';
+    for await (const chunk of req) body += chunk;
+    const payload = JSON.parse(body), input = JSON.parse(payload.messages[1].content);
+    received.push(payload);
+    let result;
+    if (input.fixedPassages) {
+      operations.add('fixed passages');
+      result = { gaps: ['', ''], separator: ' ' };
+    } else if (input.groupSizes) {
+      operations.add('word groups');
+      result = { separator: ' ', groups: [['Students', 'picked', 'rooms.']] };
+    } else if (input.candidate !== undefined) {
+      operations.add('semantic review');
+      const preserved = input.cards[0].priority === 'required' && input.candidate === input.cards[0].source;
+      result = { cards: [{ id: 'unit-1', preserved, quote: preserved ? input.candidate : '' }] };
+    } else if (input.generation) {
+      operations.add('rewrite');
+      result = { sections: [{ id: 'open', text: source.repeat(10) }] };
+    } else {
+      operations.add('variants');
+      result = { variants: ['', '', ''] };
+    }
+    respond(res, JSON.stringify(result));
+  });
+  t.mock.method(https, 'request', (_url, options, callback) => http.request(`${local.baseUrl}/chat/completions`, { method: options.method, headers: options.headers, agent: false }, callback));
+  const connection = { ...local, baseUrl: 'https://api.openai.com/v1', model: 'gpt-6-luna' };
+  const card = { id: 'unit-1', source: 'Windows were open.', priority: 'optional', wording: '', keepPhrase: '' };
+  await contentVariants(connection, { text: source });
+  const result = await rewrite(connection, packedDocument(3, [card], source));
+  assert.equal(result.lengths[0].actual, 3);
+  const required = await rewrite(connection, packedDocument(3, [{ ...card, priority: 'required' }], source));
+  assert.equal(required.sections[0].text, card.source);
+  assert.deepEqual([...operations].sort(), ['fixed passages', 'rewrite', 'semantic review', 'variants', 'word groups']);
+  for (const payload of received) {
+    assert.deepEqual(payload.response_format, { type: 'json_object' });
+    assert.match(payload.messages[0].content, /\bJSON\b/i);
+  }
 });
 
 test('an OpenAI model name on a generic endpoint keeps the minimal compatible payload', async t => {
@@ -527,7 +838,9 @@ test('safe failures hide upstream keys, prose, and redirect locations', async t 
   });
   for (const [value, expected] of [[401, 'provider_auth'], [429, 'provider_rate_limit'], [500, 'provider_error'], [302, 'provider_redirect'], [200, 'provider_invalid_json']]) {
     status = value;
-    await assert.rejects(rewrite(connection, document()), error => error.code === expected && !error.message.includes('test-secret-only') && !error.message.includes('provider-private-prose'));
+    await assert.rejects(rewrite(connection, document()), error => error.code === expected &&
+      (expected !== 'provider_error' || error.message.includes(`HTTP ${value}`)) &&
+      !error.message.includes('test-secret-only') && !error.message.includes('provider-private-prose'));
   }
   assert.equal(redirected, false);
 });

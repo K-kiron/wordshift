@@ -104,6 +104,191 @@ test('real API returns all-or-nothing unlocked proposals and never changes docum
   assert.equal(response.headers.get('cache-control'), 'no-store');
 });
 
+test('a valid rewrite can carry a large escaped document, locked passages, card sources and protected phrases', async t => {
+  const {api, connection} = await setup(t);
+  await api('/api/connection', {method:'PUT', body:connection});
+  const passages = Array.from({length:25}, (_, n) => n + '\u0001'.repeat(11000));
+  const cards = passages.slice(5).map((source, index) => ({ id: `unit-${index + 1}`, source, wording: source, keepPhrase: source, priority: 'flexible' }));
+  const body = {budget:10, instructions:'', sections:[
+    {id:'packed', title:'Packed', target:10, locked:true, text:passages.join(' '), constraints:{keep:passages.slice(0, 5), omit:[], cards}},
+    {id:'empty', title:'Empty', target:0, locked:false, text:''}
+  ]};
+  assert.ok(Buffer.byteLength(JSON.stringify(body)) > 4 * 1024 * 1024);
+  const result = await api('/api/rewrite', {body});
+  assert.equal(result.status, 200);
+  assert.deepEqual(result.data.sections, [{id:'empty', text:''}]);
+});
+
+test('detail suggestions send only the selected passage, preserve full wording and skip unavailable levels', async t => {
+  const requests = [];
+  let variants = ['One claim.', 'One specific claim.', 'One specific claim with details.'];
+  const { api, connection } = await setup(t, {}, async (req, res) => {
+    let body = '';
+    for await (const chunk of req) body += chunk;
+    requests.push(JSON.parse(body));
+    res.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify({ variants }) } }] }));
+  });
+  const text = '  One specific claim with details and qualifications.\n';
+  const suggest = (body, extraHeaders) => api('/api/content-variants', { body, extraHeaders });
+  assert.equal((await suggest({ text })).status, 409);
+  await api('/api/connection', { method: 'PUT', body: connection });
+  assert.equal((await suggest({ text }, { 'X-WordShift-Token': '' })).status, 403);
+  for (const input of [null, { text: ' ' }, { text: 'x'.repeat(12001) }, { text, keepPhrase: 'absent' }]) {
+    assert.equal((await suggest(input)).status, 400);
+  }
+  assert.equal(requests.length, 0);
+
+  const response = await suggest({ text, extra: 'This separate document should not be sent.' });
+  assert.equal(response.status, 200);
+  assert.deepEqual(response.data, { variants: [...variants, text] });
+  assert.equal(requests.length, 1);
+  assert.deepEqual(JSON.parse(requests[0].messages[1].content), { text });
+  assert.match(requests[0].messages[0].content, /Do not introduce facts/);
+  variants = ['Same size.', '', text];
+  assert.deepEqual((await suggest({ text })).data.variants, ['Same size.', '', '', text]);
+  variants = ['', connection.apiKey, ''];
+  const invalid = await suggest({ text });
+  assert.equal(invalid.status, 502);
+  assert.equal(JSON.stringify(invalid.data).includes(connection.apiKey), false);
+  variants = ['One claim.', 'claim with details', 'specific claim with details and qualifications'];
+  const protectedLevels = await suggest({ text, keepPhrase: 'with details' });
+  assert.deepEqual(protectedLevels.data.variants, ['', variants[1], variants[2], text]);
+  assert.deepEqual(JSON.parse(requests[3].messages[1].content), { text, keepPhrase: 'with details' });
+  assert.equal(requests.length, 4);
+});
+
+test('idea drafting uses bounded manuscript context and requires a shorter complete version', async t => {
+  const requests = [];
+  const sentence = 'The results support a larger evaluation of the tool.';
+  const shorter = ['Further evaluation is warranted.', 'The tool warrants further evaluation.', 'The results support further evaluation of the tool.'];
+  let result = { sentence, variants: shorter };
+  const { api, connection } = await setup(t, {}, async (req, res) => {
+    let body = '';
+    for await (const chunk of req) body += chunk;
+    requests.push(JSON.parse(body));
+    res.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify(result) } }] }));
+  });
+  const input = {
+    idea: '  a conclusion sentence  ',
+    title: 'Tool evaluation',
+    sections: [{ title: 'Results', text: 'Context starts here. ' + 'x'.repeat(4000) + ' Final context.' }]
+  };
+  const draft = (body = input, extraHeaders) => api('/api/idea-sentence', { body, extraHeaders });
+  assert.equal((await draft()).status, 409);
+  await api('/api/connection', { method: 'PUT', body: connection });
+  assert.equal((await draft(input, { 'X-WordShift-Token': '' })).status, 403);
+  assert.equal((await draft({ ...input, idea: 'x'.repeat(401) })).status, 400);
+  assert.equal(requests.length, 0);
+
+  const response = await draft();
+  assert.equal(response.status, 200);
+  assert.deepEqual(response.data, { sentence, variants: [...shorter, sentence] });
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].model, connection.model);
+  assert.match(requests[0].messages[0].content, /do not invent findings/i);
+  const context = JSON.parse(requests[0].messages[1].content);
+  assert.equal(context.idea, 'a conclusion sentence');
+  assert.equal(context.title, input.title);
+  assert.equal(context.sections[0].title, 'Results');
+  assert.equal(context.sections[0].text.length, 3000);
+  assert.match(context.sections[0].text, /^Context starts here\..* Final context\.$/);
+
+  result = { sentence, variants: [shorter[0], `The key is ${connection.apiKey}.`, sentence] };
+  assert.deepEqual((await draft()).data, { sentence, variants: [shorter[0], '', '', sentence] });
+
+  for (const invalid of [
+    { sentence: 'a conclusion sentence', variants: shorter },
+    { sentence: 'First sentence. Another sentence.', variants: shorter },
+    { sentence: `The key is ${connection.apiKey}.`, variants: shorter },
+    { sentence, variants: ['', 'First sentence. Another sentence.', sentence] }
+  ]) {
+    result = invalid;
+    const failure = await draft();
+    assert.equal(failure.status, 502);
+    assert.equal(failure.data.error.code, 'provider_invalid_output');
+    assert.equal(JSON.stringify(failure.data).includes(connection.apiKey), false);
+  }
+});
+
+test('section naming sends only the dropped passage and validates the generated title', async t => {
+  const calls = [];
+  let result = { title: ' Rural MRI Triage ' };
+  const { api, connection } = await setup(t, {}, async (req, res) => {
+    let body = '';
+    for await (const chunk of req) body += chunk;
+    calls.push({ authorization: req.headers.authorization, payload: JSON.parse(body) });
+    res.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify(result) } }] }));
+  });
+  const text = 'The tool may improve rural MRI triage.';
+  const nameSection = (body = { text }, extraHeaders) => api('/api/section-title', { body, extraHeaders });
+  assert.equal((await nameSection()).status, 409);
+  await api('/api/connection', { method: 'PUT', body: connection });
+  assert.equal((await nameSection({ text }, { 'X-WordShift-Token': '' })).status, 403);
+  assert.equal((await nameSection({ text: ' ' })).status, 400);
+  assert.equal((await nameSection({ text: 'x'.repeat(12001) })).status, 400);
+  assert.equal(calls.length, 0);
+
+  const named = await nameSection({ text: ` ${text} `, manuscript: 'Unrelated document text.' });
+  assert.equal(named.status, 200);
+  assert.deepEqual(named.data, { title: 'Rural MRI Triage' });
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].authorization, `Bearer ${connection.apiKey}`);
+  assert.equal(calls[0].payload.model, connection.model);
+  assert.deepEqual(JSON.parse(calls[0].payload.messages[1].content), { text });
+
+  for (const title of ['First line\nSecond line', 'One two three four five six seven eight nine', 'x'.repeat(73), connection.apiKey]) {
+    result = { title };
+    const failed = await nameSection();
+    assert.equal(failed.status, 502);
+    assert.equal(failed.data.error.code, 'provider_invalid_output');
+    assert.equal(JSON.stringify(failed.data).includes(connection.apiKey), false);
+  }
+});
+
+test('rewrites preserve packed passages in order and enforce omissions at each destination', async t => {
+  const kept = ['East plot', 'west plot'];
+  const constraints = { keep: kept, omit: ['soil sample'] };
+  const input = { budget: 8, instructions: '', sections: [
+    { id: 'edit', title: 'Locations', target: 4, locked: false, text: 'East plot, west plot.', constraints },
+    { id: 'other', title: 'Samples', target: 2, locked: false, text: 'soil sample', constraints: { keep: ['soil sample'], omit: [] } },
+    { id: 'notes', title: 'Notes', target: 2, locked: false, text: 'Notes follow.' }
+  ] };
+  const requests = [];
+  let result = 'East plot, west plot.';
+  let notes = 'Soil sampler.';
+  const { api, connection } = await setup(t, {}, async (req, res) => {
+    let body = '';
+    for await (const chunk of req) body += chunk;
+    const document = JSON.parse(JSON.parse(body).messages[1].content);
+    requests.push(document);
+    const id = document.generation.sectionId;
+    const text = { edit: result, other: 'soil sample', notes }[id];
+    res.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify({ sections: [{ id, text }] }) } }] }));
+  });
+  await api('/api/connection', { method: 'PUT', body: connection });
+  assert.equal((await api('/api/rewrite', { body: input })).status, 200);
+  assert.deepEqual(requests[0].sections[0].constraints, constraints);
+  for (result of ['Only the west plot.', 'west plot, East plot.', 'East plot, west plot, soil sample.', 'East plot East plot west plot']) {
+    const failure = await api('/api/rewrite', { body: input });
+    assert.equal(failure.status, 422);
+    assert.equal(failure.data.error.code, 'content_constraint_mismatch');
+    assert.equal(Object.hasOwn(failure.data, 'sections'), false);
+  }
+  result = 'East plot, west plot.';
+  notes = 'soil sample';
+  assert.equal((await api('/api/rewrite', { body: input })).data.error.code, 'content_constraint_mismatch');
+  notes = 'soil sampler';
+  assert.equal((await api('/api/rewrite', { body: input })).status, 200);
+  input.sections[2].text = 'A second soil sample.';
+  notes = 'soil sample';
+  assert.equal((await api('/api/rewrite', { body: input })).status, 200);
+  const calls = requests.length;
+  input.sections[0].target = 0;
+  input.budget = 4;
+  assert.equal((await api('/api/rewrite', { body: input })).status, 400);
+  assert.equal(requests.length, calls);
+});
+
 test('provider error JSON and partial or locked responses do not escape the API', async t => {
   let mode = 'error';
   const { api, connection } = await setup(t, {}, (_req, res) => {

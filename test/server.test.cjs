@@ -51,8 +51,13 @@ test('fluid edits use the saved model, shared token, and private connection with
   const { api, connection } = await setup(t, {}, async (req, res) => {
     let body = '';
     for await (const chunk of req) body += chunk;
-    requests.push(JSON.parse(body));
-    res.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify({ sentences: [{ id: 's1', text: 'Rooms have seats.' }] }) } }] }));
+    const request = JSON.parse(body);
+    requests.push(request);
+    const input = JSON.parse(request.messages[1].content);
+    const reply = input.wordings
+      ? { checks: [], wordings: input.wordings.map(row => ({ id: row.id, valid: true })) }
+      : { sentences: [{ id: 's1', text: 'Rooms have seats.' }] };
+    res.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify(reply) } }] }));
   });
   const body = { scope: 'sentence', targetWords: 3, sentences: [{ id: 's1', text: 'These rooms always have several seats.' }] };
   const disconnected = await api('/api/fluid-rewrite', { body });

@@ -140,7 +140,22 @@ export function BudgetEditor({initial,actual,onSave,onClose}){
   </EditorDialog>;
 }
 
-export function HighlightedWording({text, phrases}:{text:string, phrases:string[]}) {
+export function HighlightedWording({text, phrases, previousText, committed=false}:{text:string, phrases:string[], previousText?:string, committed?:boolean}) {
+  const changes=React.useMemo(()=>{
+    const added:{start:number,end:number}[]=[], deleted=new Map<number,string>();
+    if(previousText!==undefined && previousText!==text){
+      let offset=0;
+      for(const part of (window as any).WordShiftDiff.diff(previousText,text)){
+        if(part.type==='delete'){
+          if(part.text.trim())deleted.set(offset,part.text);
+        }else{
+          if(part.type==='insert'&&part.text.trim())added.push({start:offset,end:offset+part.text.length});
+          offset+=part.text.length;
+        }
+      }
+    }
+    return {added,deleted};
+  },[previousText,text]);
   const boundaries = new Set([0, text.length]);
   const spans:{start:number, end:number, phrase:string}[] = [];
   for (const phrase of phrases.filter(Boolean)) {
@@ -150,12 +165,19 @@ export function HighlightedWording({text, phrases}:{text:string, phrases:string[
       spans.push({start,end,phrase});
     }
   }
-  if (!spans.length) return <>{text}</>;
+  if (!spans.length&&!changes.added.length&&!changes.deleted.size) return <>{text}</>;
+  for(const {start,end} of changes.added){boundaries.add(start);boundaries.add(end)}
+  for(const index of changes.deleted.keys())boundaries.add(index);
   const cuts=[...boundaries].sort((a,b)=>a-b);
-  return <>{cuts.slice(1).map((end,i)=>{
-    const start=cuts[i], segment=text.slice(start,end);
+  return <>{cuts.map((start,i)=>{
+    const end=cuts[i+1]??start, segment=text.slice(start,end);
     const matches=spans.filter(span=>span.start<=start && span.end>=end);
-    return matches.length ? <mark key={start} data-exact-phrase={matches[0].phrase} title={matches.map(span=>'Exact words · '+span.phrase).join(' / ')}>{segment}</mark> : segment;
+    const wording=matches.length && segment ? <mark data-exact-phrase={matches[0].phrase} title={matches.map(span=>'Exact words · '+span.phrase).join(' / ')}>{segment}</mark> : segment;
+    const removed=changes.deleted.get(start);
+    return <React.Fragment key={start}>
+      {removed&&<span data-preview-cut={committed?undefined:removed} data-rewrite-cut={committed?removed:undefined} role="img" aria-label={(committed?'Removed: ':'Possible cut: ')+removed.trim()}/>}
+      {changes.added.some(span=>start>=span.start && start<span.end)?<span data-preview-add={committed?undefined:''} data-rewrite-add={committed?'':undefined}>{wording}</span>:wording}
+    </React.Fragment>;
   })}</>;
 }
 

@@ -9,7 +9,7 @@ import { WordingEditor, BudgetFlag, BudgetEditor, HighlightedWording, SentencePr
 
 import { DocumentTools } from './document-tools';
 import { ManuscriptToolbar } from './manuscript-toolbar';
-import { ProsePreview, RewriteFeedback, type RewriteStatus } from './rewrite-feedback';
+import { SentenceLengthHint, RewriteFeedback, type RewriteStatus } from './rewrite-feedback';
 import { ReviewChanges } from './review-tools';
 import { SentenceWordings } from './sentence-length';
 import { SectionHeading, type SectionDrag } from './section-heading';
@@ -228,7 +228,7 @@ export default function App({session}) {
     previousEdit.current=entry;
     return entry.id;
   },[]);
-  const rewriteLive=useCallback(async (base,owner,focusId:string|null,targetWords:number,committedEdit?:number,gestureWords?:number)=>{
+  const rewriteLive=useCallback(async (base,owner,focusId:string|null,targetWords:number,committedEdit?:number,gestureWords?:number,previewLines?:Record<string,string>)=>{
     const scope=focusId?'sentence':'section';
     const ids=focusId?[focusId]:owner.blockIds;
     if(!ids.length || owner.locked)return;
@@ -236,7 +236,9 @@ export default function App({session}) {
     const previous=computeSectionHydration(owner,base.catalog).sentencesById;
     const sentences=ids.map(id=>{
       const b=base.catalog[id],r=preservation(b),known=factOptions(b);
+      const saved=previewLines?.[id]??(focusId?nearestWording(allowedWordings(b,owner.themeKey,owner.blockIds.indexOf(id)),previous[id],targetWords)?.text:undefined);
       return {id,text:previous[id],source:b.sourceText||b.tiers[0],exact:r.exact||undefined,
+        previewText:!r.exact&&saved!==previous[id]?saved:undefined,
         meaning:r.facts.map(fid=>known.find(f=>f.id===fid)?.label||fid),
         phrases:r.phrases.map(text=>({text,count:r.phraseCounts?.[text]||1,edge:r.phraseEdges?.[text]}))};
     });
@@ -264,7 +266,11 @@ export default function App({session}) {
     const editId=committedEdit??++editSequence.current;
     if(committedEdit===undefined)setHistory(h=>[...h.slice(-39),{id:editId,draft:base}]);
     pendingLuna.current.set(owner.id,{controller,base,editId,retained:committedEdit!==undefined});
-    showRewrite({...info,state:'working',lines:[],message:labels+' · '+originalWords+' → '+targetWords+' words requested. Rewriting…'});
+    const editable=sentences.filter(s=>!s.exact);
+    const remaining=targetWords-sentences.reduce((sum,s)=>sum+(s.exact?countWords(s.text):0),0);
+    const budgets=remaining>=editable.length?(window as any).WordShiftDocument.planWordBudgets(editable,remaining):[];
+    const pendingWords=Object.fromEntries(editable.map((s,i)=>[s.id,budgets[i]??null]));
+    showRewrite({...info,state:'working',pendingWords,lines:[],message:labels+' · '+originalWords+' → '+targetWords+' words requested. Rewriting…'});
     try{
       if(!service.current.model)throw Error('Connect a model to generate a new wording.');
       const res=await fetch('/api/fluid-rewrite',{method:'POST',headers:{'Content-Type':'application/json','X-WordShift-Token':service.current.token},signal:controller.signal,
@@ -307,6 +313,26 @@ export default function App({session}) {
       const withWording=draft=>({...draft,catalog:{...draft.catalog,...updatedBlocks},
         sections:draft.sections.map(s=>s.id===owner.id?revisedSection:s)});
       pendingLuna.current.delete(owner.id);
+      const lines=sentences.map(s=>({id:s.id,label:base.catalog[s.id].label,before:oldLines[s.id],after:layout[s.id],
+        meanings:s.meaning,phrases:s.phrases.map(p=>p.text),locked:!!s.exact,restored:result.sourceRestoredIds?.includes(s.id)===true}));
+      const match=(window as any).WordShiftDocument.targetStatus(targetWords,actual);
+      if(!match.met){
+        if(committedEdit===undefined)setHistory(h=>h.filter(entry=>entry.id!==editId));
+        if(!result.approximate || !changed){
+          reportFailure('The model did not produce a different verified wording within the requested range.');
+          return;
+        }
+        const note='Target '+targetWords+' words (±'+match.tolerance+'). The closest verified wording is '+actual+' words.';
+        showRewrite({...info,state:'offered',closestWords:actual,lines,message:note+' Your current wording is still in place.',
+          useCandidate:()=>{
+            const current=latestStateRef.current;
+            if(!sameDraftSection(latest,current,owner.id)||pendingLuna.current.has(owner.id))return;
+            remember(current);
+            if(applyDraft(withWording(current)))showRewrite({...info,state:'done',actualWords:actual,approximate:true,lines,
+              message:'Applied the '+actual+'-word alternative you chose. '+note+' Undo is available.'});
+          }});
+        return;
+      }
       if(changed){
         if(!applyDraft(withWording(latest))){
           if(committedEdit===undefined)setHistory(h=>h.filter(entry=>entry.id!==editId));
@@ -317,10 +343,8 @@ export default function App({session}) {
         setHistory(h=>h.map(entry=>entry.id>editId && sameDraftSection(base,entry.draft,owner.id)?
           {...entry,draft:withWording(entry.draft)}:entry));
       }else if(committedEdit===undefined)setHistory(h=>h.filter(entry=>entry.id!==editId));
-      const lines=sentences.map(s=>({id:s.id,label:base.catalog[s.id].label,before:s.text,after:layout[s.id],
-        meanings:s.meaning,phrases:s.phrases.map(p=>p.text),locked:!!s.exact,restored:result.sourceRestoredIds?.includes(s.id)===true}));
       showRewrite({...info,state:'done',actualWords:actual,approximate:result.approximate,lines,message:labels+' · '+originalWords+' → '+actual+' words, target '+targetWords+' · '+result.model+
-        (result.approximate?' · closest verified wording, '+Math.abs(actual-targetWords)+'w '+(actual>targetWords?'above':'below')+' target':'')+
+        (result.usedSavedPreview?' · checked and applied the saved preview':'')+
         (checked?' · '+checked+' protected meaning'+(checked===1?'':'s')+' checked':'')+(changed||committedEdit!==undefined?' · Undo available':' · current wording retained')});
     }catch(err){
       if(controller.signal.aborted||pendingLuna.current.get(owner.id)?.controller!==controller)return;
@@ -556,6 +580,36 @@ export default function App({session}) {
   const hydratedSections = useMemo(() => visibleSections.map(sec=>({
     ...sec,hydration:computeSectionHydration(sec,visibleCatalog)
   })),[visibleSections,visibleCatalog]);
+  const sentenceHints=useMemo(()=>{
+    const hints=new Map<string,{before?:string,delta?:number}>();
+    if(!livePreview)return hints;
+    const focus=livePreview.scope==='sentence'?livePreview.id:null;
+    const start=sections.find(s=>focus?s.blockIds.includes(focus):s.id===livePreview.id);
+    const section=hydratedSections.find(s=>s.id===start?.id);
+    if(!start||!section||start.locked)return hints;
+    const original=computeSectionHydration(start,catalog);
+    if(livePreview.targetWords===(focus?countWords(original.sentencesById[focus]):original.actualWords))return hints;
+    const lines=section.hydration.sentencesById;
+    const editable=[];
+    let remaining=livePreview.targetWords;
+    for(const id of focus?[focus]:section.blockIds){
+      const block=visibleCatalog[id],rules=preservation(block);
+      if(rules.exact){remaining-=countWords(lines[id]);continue}
+      const before=original.sentencesById[id]??'';
+      if(before!==lines[id])hints.set(id,{before});
+      const text=sectionPreview?.inputSection.authoredLayout.sentences[id]??before;
+      editable.push({id,text,meaning:factOptions(block).filter(f=>rules.facts.includes(f.id)).map(f=>f.label),
+        phrases:rules.phrases.map(p=>({text:p,count:rules.phraseCounts?.[p]??1,edge:rules.phraseEdges?.[p]}))});
+    }
+    if(editable.length && remaining>=editable.length){
+      const budgets=(window as any).WordShiftDocument.planWordBudgets(editable,remaining);
+      editable.forEach((row,i)=>{
+        const delta=budgets[i]-countWords(lines[row.id]);
+        if(delta && !hints.has(row.id))hints.set(row.id,{delta});
+      });
+    }
+    return hints;
+  },[livePreview,sectionPreview,sections,catalog,visibleCatalog,hydratedSections]);
 
   const totalActualWords = useMemo(() => {
     return hydratedSections.reduce((sum, s) => sum + s.hydration.actualWords, 0);
@@ -654,7 +708,9 @@ export default function App({session}) {
         if(!applyDraft(plan.draft)){setSectionPreview(null);return}
       }
       setSectionPreview(null);
-      void rewriteLive(latestStateRef.current,input,null,targetWords,committedEdit,fromWords);
+      const previewSection=plan.draft.sections.find(s=>s.id===secId);
+      const previewLines=computeSectionHydration(previewSection,plan.draft.catalog).sentencesById;
+      void rewriteLive(latestStateRef.current,input,null,targetWords,committedEdit,fromWords,previewLines);
       return;
     }
     const after=plan.draft.sections.find(s=>s.id===secId);
@@ -1260,7 +1316,7 @@ export default function App({session}) {
                         </span>
                       ) : (
                         <span className="text-slate-600/90 font-medium">
-                        {hyd.liquidWords>0?'Can shorten by '+hyd.liquidWords+'w':densityLabel(displaySpanWords,bounds.sourceWords)}
+                        {hyd.liquidWords>0?'Saved versions: up to −'+hyd.liquidWords+'w':densityLabel(displaySpanWords,bounds.sourceWords)}
                         </span>
                       )}
                       {hyd.solidFloorWords > 0 && (
@@ -1394,28 +1450,20 @@ export default function App({session}) {
                 hoveredOrigin?.sectionId === sec.id;
               const previewing=livePreview && (livePreview.scope==='section'?livePreview.id===sec.id:sec.blockIds.includes(livePreview.id));
               const status=previewing?null:rewriteStatuses.find(row=>row.sectionId===sec.id);
-              let previewHint:React.ReactNode=null;
-              if(previewing){
-                const start=current.sections.find(s=>s.id===sec.id);
-                const original=computeSectionHydration(start,current.catalog);
-                const sentenceId=livePreview.scope==='sentence'?livePreview.id:undefined;
-                const sourceWords=sentenceId?countWords(original.sentencesById[sentenceId]):original.actualWords;
-                const changed=sentenceId??sec.blockIds.find(id=>original.sentencesById[id]&&original.sentencesById[id]!==hyd.sentencesById[id]);
-                previewHint=<ProsePreview sectionId={sec.id} from={sourceWords} target={livePreview.targetWords}
-                  before={original.sentencesById[changed]||''} after={hyd.sentencesById[changed]||''}/>;
-              }
 
               return (
                 <div
                   key={sec.id}
+                  data-manuscript-section={sec.id}
                   className={`pl-3.5 border-l-3 ${theme.marginRule} transition-colors`}
                 >
                   <div className="flex items-center gap-2 mb-1 select-none">
                     <span className={`text-[11px] font-bold uppercase tracking-wide ${theme.headerText}`}>
                       {secIdx + 1}. {sec.title}
                     </span>
-                    <span className="text-[10.5px] text-slate-400 tabular-nums">
-                      ({hyd.actualWords}w · {sectionPreview?.inputSection.id===sec.id?sectionPreview.density+' · '+sectionPreview.wanted+'w target':densityLabel(hyd.actualWords,liveSectionBounds(sec,visibleCatalog).sourceWords)})
+                    <span className="text-[10.5px] text-slate-400 tabular-nums" data-prose-feedback={previewing?'preview':undefined} data-for-section={sec.id}>
+                      {previewing?'Preview · target '+livePreview.targetWords+'w'+(livePreview.scope==='sentence'?' in sentence':''):
+                        hyd.actualWords+'w · '+densityLabel(hyd.actualWords,liveSectionBounds(sec,visibleCatalog).sourceWords)}
                     </span>
                   </div>
 
@@ -1427,6 +1475,9 @@ export default function App({session}) {
                       const blk = catalog[blkId];
                       if (!blk) return null;
                       const sentence = hyd.sentencesById[blkId];
+                      const hint=sentenceHints.get(blkId);
+                      const pendingWords=status?.state==='working'?status.pendingWords?.[blkId]:undefined;
+                      const changed=status?.state==='done'?status.lines.find(row=>row.id===blkId&&row.after===sentence&&row.before!==sentence):undefined;
                       const isHovered = hoveredBlockId === blkId;
                       const isDimmed =
                         hoveredBlockId &&
@@ -1437,7 +1488,7 @@ export default function App({session}) {
                         <React.Fragment key={blkId}><span className="sentence-with-handle">
                         <span
                         data-sentence={blkId} ref={el=>{sentenceRefs.current[blkId]=el}}
-                        data-wording-updated={status?.state==='done'&&status.lines.some(row=>row.id===blkId&&row.before!==row.after&&row.after===sentence)||undefined}
+                        data-wording-updated={!!changed||undefined}
                         data-located={locatedId===blkId||undefined} onBlur={()=>setLocatedId(id=>id===blkId?null:id)}
                         data-preview-wording={sentencePreview&&livePreview?.id===blkId?true:undefined} data-verbatim={preservation(blk).exact ? true : undefined} data-resize-active={resizeId===blkId||undefined}
                           tabIndex={0} aria-keyshortcuts="Shift+F10"
@@ -1462,8 +1513,10 @@ export default function App({session}) {
                               : ''
                           } ${isDimmed ? 'opacity-45' : ''}`}
                         >
-                          <HighlightedWording text={sentence} phrases={preservation(blk).phrases}/>
-                        </span><button type="button" className="sentence-handle" data-sentence-handle={blkId} disabled={!!sec.locked}
+                          <HighlightedWording text={sentence} phrases={preservation(blk).phrases} previousText={hint?.before??changed?.before} committed={!!changed}/>
+                        </span>{pendingWords!==undefined
+                          ? <SentenceLengthHint pending delta={pendingWords===null?0:pendingWords-countWords(sentence)}/>
+                          : hint?.delta&&<SentenceLengthHint delta={hint.delta}/>}<button type="button" className="sentence-handle" data-sentence-handle={blkId} disabled={!!sec.locked}
                           ref={el=>{sentenceHandleRefs.current[blkId]=el}}
                           aria-label={'Resize sentence · '+blk.label} aria-keyshortcuts="ArrowUp"
                           title="Drag sideways to resize. Pull up or press ↑ to anchor this idea. Click for length controls."
@@ -1491,7 +1544,6 @@ export default function App({session}) {
                       </span>
                     )}
                   </div>
-                  {previewHint}
                   <RewriteFeedback statuses={status?[status]:[]} cancel={cancelLuna} dismiss={dismissRewrite}/>
                 </div>
               );

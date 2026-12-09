@@ -118,6 +118,28 @@
     const order = shares.map((share, index) => ({ index, fraction: share - Math.floor(share) })).sort((a, b) => b.fraction - a.fraction || a.index - b.index);
     for (const item of order) if (left-- > 0) sections[item.index].target++;
   }
+  // Soft sentence targets for preview and generation. A long description of a meaning
+  // or overlapping phrases must never impose a hard minimum on a rewrite.
+  function planWordBudgets(rows, target) {
+    if (!rows.length) return [];
+    target = Math.max(0, Math.round(target));
+    const sizes = rows.map(row => count(row.text));
+    let reserve = rows.map((row, i) => {
+      const phrases = (row.phrases || []).map(p => count(p.text) * (p.count || 1));
+      const meanings = (row.meaning || []).map(count);
+      return Math.max(1, Math.min(sizes[i], Math.max(0, ...phrases, ...meanings)));
+    });
+    let reserved = reserve.reduce((a, b) => a + b, 0);
+    if (reserved > target) {
+      reserve = rows.map(() => target >= rows.length ? 1 : 0);
+      reserved = reserve.reduce((a, b) => a + b, 0);
+    }
+    const shares = sizes.map((words, i) => ({ target: Math.max(0, words - reserve[i]) }));
+    if (shares.every(s => !s.target))
+      shares.forEach((s, i) => { s.target = rows[i].phrases?.some(p => p.edge === 'whole') ? 0 : 1; });
+    distribute(shares, target - reserved);
+    return shares.map((s, i) => s.target + reserve[i]);
+  }
   function setBudget(raw, budget) {
     const state = validate(raw);
     integer(budget, 'Total target', 0, LIMITS.budget);
@@ -405,7 +427,7 @@
   }
   function serialize(raw) { return JSON.stringify(validate(raw), null, 2); }
 
-  const api = { create, validate, count, targetStatus, counts, workingText, pending, setBudget, allocate, transfer, setMode, updateMeta, updateSection, stage, decide, acceptAll, rejectAll, setText, importText, addSection, nextSectionNumber, removeSection, serialize, restore, removeShelf };
+  const api = { create, validate, count, targetStatus, planWordBudgets, counts, workingText, pending, setBudget, allocate, transfer, setMode, updateMeta, updateSection, stage, decide, acceptAll, rejectAll, setText, importText, addSection, nextSectionNumber, removeSection, serialize, restore, removeShelf };
   Object.assign(api, content.buildApi({ validate, textFor, sectionFor, proposal, count }));
   root.WordShiftDocument = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;

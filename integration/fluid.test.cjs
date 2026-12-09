@@ -349,7 +349,7 @@ test('a bar card locates its manuscript sentence while its separate anchor contr
   assert.equal(await line.count(), 0);
 });
 
-test('unprotected rewrites explain rejections and apply the closest verified improvement with undo', async t => {
+test('unprotected rewrites explain rejections and offer an out-of-range alternative for explicit use', async t => {
   let generation = 0;
   let mode = 'longer';
   const counts = [];
@@ -426,10 +426,17 @@ test('unprotected rewrites explain rejections and apply the closest verified imp
   const target = await compress();
   const delta = closer.reduce((sum, s) => sum + count(s.text), 0) - target;
   assert(delta > 5); // Outside both the normal tolerance and the former five-word fallback.
-  const done = page.locator('[data-luna-status="done"]');
-  const details = done.getByRole('button', { name: /Rewrite details/ });
+  const offer = page.locator('[data-luna-status="offered"]');
+  await offer.waitFor();
+  assert.deepEqual(await page.locator('[data-sentence]').allTextContents(), wording);
+  assert.deepEqual(await draft(page), original);
+  assert.equal(await page.getByRole('button', {name:'Undo',exact:true}).isEnabled(),false);
+  const details = offer.getByRole('button', { name: /Rewrite details/ });
   if (await details.getAttribute('aria-expanded') === 'false') await details.click();
-  assert.match(await done.innerText(), new RegExp('closest verified wording, ' + delta + 'w above target', 'i'));
+  const length=target+delta;
+  assert.match(await offer.innerText(),new RegExp('closest verified wording is '+length+' words','i'));
+  await offer.getByRole('button', {name:'Use '+length+'-word alternative'}).click();
+  await page.locator('[data-luna-status="done"]').waitFor();
   for (const row of closer) assert.equal(await sentence(page, row.id).textContent(), row.text);
   await page.getByRole('button', { name: /Undo/ }).click();
   assert.deepEqual(await page.locator('[data-sentence]').allTextContents(), wording);
@@ -465,11 +472,26 @@ test('independent rewrites finish out of order and undo follows gesture order', 
   await expectSectionFeedback(page, 'sec-1', 'working');
   await expectSectionFeedback(page, 'sec-3', 'working');
   await page.getByRole('button',{name:model+' · Generating (2)',exact:true}).waitFor();
+  const pendingHint=id=>page.locator('[data-sentence="'+id+'"] + [data-pending-wording]');
+  await pendingHint('context').waitFor();
+  await pendingHint('outcome').waitFor();
+  assert.equal(await bg.textContent(),originalBackground);
   const newResults = ['With the map eighteen students found their intended room on their first attempt, versus twelve with the list in this simulation.', 'Students could scan seats with the list and judge distance using the map.'];
-  const newBackground = ['Libraries list rooms by name, while students prefer rooms near their next class.', 'Phone users compare room names, floors and seat counts while remembering the rooms they have checked.'];
+  const newBackground = ['Campus libraries often list study rooms by name, while students prefer rooms near their next class.', 'Phone users compare room names, floors and seat counts while remembering the rooms they have checked.'];
   await finish(results, newResults);
   await page.locator('[data-luna-status="working"][data-section-id="sec-1"]').waitFor();
   await expectSectionFeedback(page, 'sec-3', 'done');
+  assert.equal(await pendingHint('outcome').count(),0);
+  await pendingHint('context').waitFor();
+  assert.equal(await result.getAttribute('data-wording-updated'),'true');
+  const resultsStatus=page.locator('[data-luna-status="done"][data-section-id="sec-3"]');
+  const firstCut=result.locator('[data-rewrite-cut]').first();
+  assert.equal(await firstCut.isVisible(),false);
+  await resultsStatus.getByRole('button',{name:/Rewrite details/}).click();
+  await resultsStatus.getByText('Compare this rewrite',{exact:true}).click();
+  await firstCut.waitFor();
+  assert.ok(await result.locator('[data-rewrite-add]').count()>0);
+  assert.equal(await result.textContent(),newResults[0]);
   await page.getByRole('button',{name:model+' · Generating',exact:true}).waitFor();
   await expectSectionFeedback(page, 'sec-1', 'working');
   await finish(background, newBackground);
@@ -487,6 +509,9 @@ test('independent rewrites finish out of order and undo follows gesture order', 
   await page.locator('[data-luna-status="error"][data-section-id="sec-1"]').waitFor();
   await expectSectionFeedback(page, 'sec-1', 'error');
   await expectSectionFeedback(page, 'sec-3', 'working');
+  assert.equal(await pendingHint('context').count(),0);
+  assert.equal(await bg.locator('[data-rewrite-cut],[data-rewrite-add]').count(),0);
+  await pendingHint('outcome').waitFor();
   await finish(unaffected, newResults);
   assert.equal(await bg.textContent(), originalBackground);
   await undo.click();

@@ -38,7 +38,7 @@ async function documentTool(page, name) {
 
 test('saved length preview and text decisions keep the manuscript in place and restore its state on undo', async t => {
   const { page, url, navigations } = await openWorkspace(t);
-  await page.getByText('Examples', { exact: true }).click();
+  await page.getByText('Document', { exact: true }).click();
   page.once('dialog', prompt => prompt.accept());
   await page.getByRole('button', { name: /MRI grant/ }).click();
   const sentence = page.locator('[data-sentence="grant-delay"]');
@@ -103,6 +103,13 @@ test('saved length preview and text decisions keep the manuscript in place and r
 test('document import, export and undo share the current manuscript and its project state', async t => {
   const { page, url, navigations } = await openWorkspace(t);
   const original = await readProject(page);
+  const header = page.getByRole('banner');
+  assert.equal(await header.getByRole('button', { name: 'Edit word limit' }).count(), 1);
+  await header.getByText('Document', { exact: true }).click();
+  await header.getByRole('button', { name: 'Editing guide' }).click();
+  await page.getByRole('dialog', { name: 'Editing guide' }).waitFor();
+  await page.keyboard.press('Escape');
+  await page.getByRole('dialog', { name: 'Editing guide' }).waitFor({ state: 'hidden' });
   const importer = await documentTool(page, 'Import');
   const input = importer.getByRole('textbox');
   await input.fill('{"version":');

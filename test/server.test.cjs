@@ -100,6 +100,67 @@ test('mutations require the session token and actual same origin; hostile hosts 
   assert.equal((await fetch(`${baseUrl}/api/session`)).headers.get('access-control-allow-origin'), null);
 });
 
+test('first-drag wordings are batched, matched by ID and checked against actual source lengths', async t => {
+  const requests = [];
+  let result = [
+    {id:'s2', shorter:['The pilot succeeded.', 'A test worked.'], longer:['The pilot succeeded.', 'Our pilot was a successful test of the method.']},
+    {id:'s1', shorter:['We compare methods.', 'We will compare both tuning methods.'], longer:['We compare methods.','We will compare each of the two tuning methods.']}
+  ];
+  const { api, connection } = await setup(t, {}, async (req, res) => {
+    let body = '';
+    for await (const chunk of req) body += chunk;
+    requests.push(JSON.parse(JSON.parse(body).messages[1].content));
+    res.end(JSON.stringify({choices:[{message:{content:JSON.stringify({wordings:result})}}]}));
+  });
+  const body = {sentences:[
+    {id:'s1',text:'We will compare both tuning methods.'},
+    {id:'s2',text:'Our small pilot successfully tested the method.'},
+    {id:'s3',text:'We kept identical splits.'}
+  ]};
+  const path = '/api/preview-wordings';
+  assert.equal((await api(path,{body})).status,409);
+  await api('/api/connection',{method:'PUT',body:connection});
+  assert.equal((await api(path,{body:{sentences:[body.sentences[0],body.sentences[0]]}})).status,400);
+  assert.equal((await api(path,{body:{sentences:[{id:'s4',text:'a'.repeat(2001)}]}})).status,400);
+  assert.equal(requests.length,0);
+  const response = await api(path,{body});
+  assert.equal(response.status,200);
+  assert.deepEqual(requests[0].sentences.map(s=>s.id),['s1','s2','s3']);
+  assert.deepEqual(response.data.wordings,[
+    {id:'s1',shorter:['We compare methods.'],longer:['We will compare each of the two tuning methods.']},
+    {id:'s2',shorter:['The pilot succeeded.'],longer:['Our pilot was a successful test of the method.']},
+    {id:'s3',shorter:[],longer:[]}
+  ]);
+  result = [result[0], result[0]];
+  assert.equal((await api(path,{body})).data.error.code,'provider_invalid_output');
+});
+
+test('preview repair asks only for missing lengths and preserves the first pass on provider failure', async t => {
+  const first = {id:'s1',shorter:['We compare methods.'],longer:[]};
+  const second = {id:'s2',shorter:['Trials ended.'],longer:['Both of our trials have now ended.']};
+  const expansion = 'We will compare each of the two tuning methods.';
+  let failRepair = false;
+  const batches = [];
+  const { api, connection } = await setup(t, {}, async (req, res) => {
+    let body = '';
+    for await (const chunk of req) body += chunk;
+    const {sentences} = JSON.parse(JSON.parse(body).messages[1].content);
+    batches.push(sentences.map(row=>({id:row.id,missing:row.missing})));
+    const repair = !!sentences[0].missing;
+    if (repair && failRepair) { res.writeHead(503); res.end('{}'); return; }
+    const wordings = repair ? [{id:'s1',shorter:['Methods differ.'],longer:[expansion]}] : [first,second];
+    res.end(JSON.stringify({choices:[{message:{content:JSON.stringify({wordings})}}]}));
+  });
+  await api('/api/connection',{method:'PUT',body:connection});
+  const body = {sentences:[{id:'s1',text:'We will compare both tuning methods.'},{id:'s2',text:'Both of our trials ended.'}]};
+  const path = '/api/preview-wordings';
+  assert.deepEqual((await api(path,{body})).data.wordings,[{...first,longer:[expansion]},second]);
+  assert.deepEqual(batches[1],[{id:'s1',missing:['longer']}]);
+  failRepair = true;
+  assert.deepEqual((await api(path,{body})).data.wordings,[first,second]);
+  assert.equal(batches.length,4);
+});
+
 test('saving a model at the same endpoint preserves an omitted key without transferring it to another endpoint', async t => {
   let authorization;
   const { api, connection } = await setup(t, {}, (req, res) => {
@@ -428,14 +489,20 @@ test('valid off-target prose is an explicitly measured preview, and zero targets
 for (const [route, input] of [
   ['/api/rewrite', doc],
   ['/api/section-titles', { sections: [{ id: 'section-1', text: 'Several rooms were available.' }] }],
+  ['/api/preview-wordings', { sentences: [{ id: 's1', text: 'Several rooms were available.' }] }],
   ['/api/fluid-rewrite', { scope: 'sentence', targetWords: 3, sentences: [{ id: 's1', text: 'These rooms have several seats.' }] }]
 ]) test(`disconnecting a client cancels the upstream request for ${route}`, async t => {
   let notifyStarted;
   let notifyClosed;
   const started = new Promise(resolve => { notifyStarted = resolve; });
   const closed = new Promise(resolve => { notifyClosed = resolve; });
+  let calls = 0;
   const { api, connection, baseUrl, headers } = await setup(t, { providerTimeoutMs: 1000 }, (req, res) => {
     req.resume();
+    if (++calls === 1 && route === '/api/preview-wordings') {
+      res.end(JSON.stringify({choices:[{message:{content:'{"wordings":[]}'}}]}));
+      return;
+    }
     res.on('close', notifyClosed);
     notifyStarted();
   });

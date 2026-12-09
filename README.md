@@ -17,7 +17,7 @@ Click the model name or **Connect a model** to open settings over the manuscript
 
 ## Edit in the manuscript
 
-- **Build the section bar.** Open the homepage or `/import` to write on paper. Use **Import .txt** to load a file. Set **Limit** to the form’s word limit and select **Build section bar**. WordShift keeps your wording, paragraph order and supplied headings. For untitled paragraphs, you can ask a connected model for titles or use numbered labels.
+- **Build the section bar.** Paste the response from your form onto the writing page, or use **Import .txt**. Set **Limit** to the form’s word limit, then select **Build section bar**. With model assistance enabled, WordShift suggests titles for untitled paragraphs and prepares shorter and longer versions of eligible sentences. Your original wording stays on the page. Drag a divider and hold it to see cuts and additions from a saved alternative. Press Escape to return to the original. Choose **Open without previews** to start editing before wording preparation finishes.
 - **Edit and copy.** In the section editor, **Write** lets you edit sentences directly and **Adjust length** returns to the bar. **Copy text** copies the working prose for pasting back into a form.
 
 - **Protect a passage.** Select text in the manuscript and click **Keep meaning** to protect the selection in one action. **Specify a different meaning…** lets you pick a fact or describe one explicitly. **Keep exact words** preserves the selected wording. **Lock sentence** keeps the entire sentence verbatim. Selection can span sentences. The labels next to a sentence show its active rules and let you release them individually.

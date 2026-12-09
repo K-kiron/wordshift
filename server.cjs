@@ -4,7 +4,7 @@ const http = require('node:http');
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const crypto = require('node:crypto');
-const { ProviderError, validateConnection, publicConnection, rewrite, contentVariants, ideaSentence, sectionTitle, sectionTitles, testConnection } = require('./lib/provider.cjs');
+const { ProviderError, validateConnection, publicConnection, rewrite, contentVariants, ideaSentence, previewWordings, sectionTitle, sectionTitles, testConnection } = require('./lib/provider.cjs');
 const { rewriteFluid } = require('./lib/fluid-rewrite.cjs');
 
 const STATIC_FILES = new Map([
@@ -109,6 +109,12 @@ function createServer({ rootDir = __dirname, providerTimeoutMs = 300000 } = {}) 
           const candidate = hasBody ? validateConnection(await readJson(req), connection) : connection;
           if (!candidate) throw new ProviderError('connection_required', 'Connect a model before testing.', 409);
           json(res, 200, await testConnection(candidate, options));
+          return;
+        }
+        if (req.method === 'POST' && pathname === '/api/preview-wordings') {
+          const activeConnection = connection;
+          if (!activeConnection) throw new ProviderError('connection_required', 'Connect a model before preparing wording previews.', 409);
+          json(res, 200, await previewWordings(activeConnection, await readJson(req, 64 * 1024), options));
           return;
         }
         if (req.method === 'POST' && pathname === '/api/idea-sentence') {

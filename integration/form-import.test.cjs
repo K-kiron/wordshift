@@ -33,6 +33,93 @@ async function paste(page, text) {
   await page.getByRole('textbox',{name:'Manuscript text'}).press('Control+v');
 }
 
+test('freshly pasted prose previews shorter and longer wording before the first resize is released', async t => {
+  const {page, base} = await openPaper(t);
+  const source = 'We will record the peak memory used during each training run.';
+  const shorter = 'We log peak memory per run.';
+  const longer = 'For each training run, we will record the highest amount of memory used while the model is being trained.';
+  let prepares = 0, rewrites = 0;
+  await page.route('**/api/section-titles', route => route.fulfill({json:{titles:[{id:'section-1',title:'Measurements'}]}}));
+  await page.route('**/api/preview-wordings', route => {
+    const {sentences} = route.request().postDataJSON();
+    prepares++;
+    assert.deepEqual(sentences.map(s=>s.text),[source]);
+    return route.fulfill({json:{wordings:[{id:sentences[0].id,shorter:[shorter],longer:[longer]}]}});
+  });
+  page.on('request', request => { if (request.url().endsWith('/api/fluid-rewrite')) rewrites++; });
+  await paste(page,source);
+  await page.getByRole('button',{name:'Build section bar'}).click();
+  await page.waitForURL(base+'/editor');
+  const initial = await project(page);
+  const line = page.locator('[data-manuscript-section] [data-sentence]');
+  for (const wording of [shorter,longer]) {
+    // Exercise the other direction as a first gesture on the reopened draft too.
+    if (wording === longer) await page.reload();
+    await line.waitFor();
+    assert.equal(await line.textContent(),source);
+    const grip = page.locator('[data-track] [data-segment]').getByRole('slider');
+    await grip.hover();
+    const box = await grip.boundingBox(), track = await page.locator('[data-track]').boundingBox();
+    const scale = Number(await page.locator('[data-budget-scale]').getAttribute('data-budget-scale'));
+    const start = Number(await grip.getAttribute('aria-valuenow'));
+    const x = box.x + box.width/2, y = box.y + box.height/2;
+    const target = wording.split(' ').length;
+    await page.mouse.move(x,y);
+    await page.mouse.down();
+    await page.mouse.move(x + (target-start)*track.width/scale,y,{steps:10});
+    await line.locator('[data-preview-cut]').first().waitFor({state:'attached'});
+    assert.ok(await line.locator('[data-preview-add]').count());
+    assert.equal(await line.textContent(),wording);
+    assert.deepEqual(await project(page),initial);
+    await page.keyboard.press('Escape');
+    await page.mouse.up();
+    await line.locator('[data-preview-add]').first().waitFor({state:'detached'});
+    assert.equal(await line.textContent(),source);
+    assert.deepEqual(await project(page),initial);
+  }
+  assert.equal(prepares,1);
+  assert.equal(rewrites,0);
+});
+
+test('opting out builds the original pasted manuscript without sending it for names or wordings', async t => {
+  const {page,base} = await openPaper(t);
+  const requests = [];
+  page.on('request', r=>{if (/\/api\/(section-titles|preview-wordings)$/.test(r.url())) requests.push(r.url());});
+  const text = 'Each method will run with three random seeds.';
+  await paste(page,text);
+  await page.getByRole('checkbox').uncheck();
+  await page.getByRole('button',{name:'Build section bar'}).click();
+  await page.waitForURL(base+'/editor');
+  assert.deepEqual(requests,[]);
+  assert.equal((await project(page)).sections[0].text,text);
+  assert.equal(await page.locator('[data-manuscript-section] [data-sentence]').textContent(),text);
+});
+
+test('opening while previews are pending keeps completed titles and the original prose', async t => {
+  const {page,base} = await openPaper(t);
+  const text = 'We will record peak memory during every training run.';
+  let release;
+  const held = new Promise(resolve=>{release=resolve;});
+  await page.route('**/api/section-titles', route => route.fulfill({json:{titles:[{id:'section-1',title:'Memory use'}]}}));
+  await page.route('**/api/preview-wordings', async route => {
+    await held;
+    await route.fulfill({json:{wordings:[]}}).catch(()=>{});
+  });
+  try {
+    await paste(page,text);
+    await Promise.all([
+      page.waitForRequest('**/api/preview-wordings'),
+      page.getByRole('button',{name:'Build section bar'}).click()
+    ]);
+    await page.getByRole('status').filter({hasText:/Preparing shorter and longer wordings/}).waitFor();
+    assert.equal(await project(page),null);
+    await page.getByRole('button',{name:'Open without previews'}).click();
+    await page.waitForURL(base+'/editor');
+    const doc=await project(page);
+    assert.deepEqual(doc.sections.map(s=>[s.title,s.text]),[['Memory use',text]]);
+  } finally { release(); }
+});
+
 test('the paper homepage builds the pasted sections and lets a returning writer resume without replacing their document', async t => {
   const {page, base} = await openPaper(t);
   const first = 'Several rural clinics lose power.', named = 'We will test batteries.', last = 'Our team will publish the logs.';

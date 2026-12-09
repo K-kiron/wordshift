@@ -252,7 +252,56 @@ export function shelfWording(block):Wording {
   return pool.find(option => option.text === text) || pool[Math.floor((pool.length - 1) / 2)];
 }
 
-// Given a section's active blocks and target budgetWords, compute exact tier [0..4] for each block
+// Walk outward from the wording on the page. Small, repeatable steps give
+// the same preview when a handle passes the same position in either direction.
+function resizeAuthoredTiers(tiers:number[], wordMatrix:number[][], target:number, blocks) {
+  let total = tiers.reduce((sum,tier,i) => sum + wordMatrix[i][tier], 0);
+  const direction = Math.sign(target - total);
+  while (direction && (target - total) * direction > 0) {
+    let bestRow = -1, bestTier = -1, bestStep = Infinity;
+    for (let row = 0; row < tiers.length; row++) {
+      const counts = wordMatrix[row], current = tiers[row];
+      let next = current + direction;
+      while (counts[next] === counts[current]) next += direction;
+      if (next < 0 || next >= counts.length) continue;
+      const step = Math.abs(counts[next] - counts[current]);
+      if (step < bestStep || (step === bestStep && direction * (blocks[row].priority - blocks[bestRow].priority) > 0)) {
+        bestRow = row;
+        bestTier = next;
+        bestStep = step;
+      }
+    }
+    if (bestRow < 0 || Math.abs(target - total - direction * bestStep) >= Math.abs(target - total)) break;
+    tiers[bestRow] = bestTier;
+    total += direction * bestStep;
+  }
+}
+
+// For a section with no authored wording, distribute its budget from the shortest versions.
+function initialSectionTiers(activeBlocks, wordMatrix:number[][], minWords:number, target:number) {
+  const tiers = activeBlocks.map(() => 0);
+  let runningWords = minWords;
+  let improved = true;
+  while (improved) {
+    improved = false;
+    const order = activeBlocks
+      .map((blk, idx) => ({ blk, idx, tier: tiers[idx] }))
+      .filter((item) => item.tier + 1 < wordMatrix[item.idx].length)
+      .sort((a, b) => a.tier - b.tier || b.blk.priority - a.blk.priority);
+    for (const item of order) {
+      const nextTier = item.tier + 1;
+      const delta = wordMatrix[item.idx][nextTier] - wordMatrix[item.idx][item.tier];
+      if (Math.abs(runningWords + delta - target) <= Math.abs(runningWords - target)) {
+        tiers[item.idx] = nextTier;
+        runningWords += delta;
+        improved = true;
+        break;
+      }
+    }
+  }
+  return tiers;
+}
+
 export const computeSectionHydration = (section, catalog) => {
   const activeBlocks = section.blockIds.map((id) => catalog[id]).filter(Boolean);
   if (activeBlocks.length === 0) {
@@ -278,40 +327,15 @@ export const computeSectionHydration = (section, catalog) => {
     0
   );
 
-  // Start all blocks at Tight Telegraphic (tier 0) and distribute liquid upward toward section.budgetWords
-  const tiers = activeBlocks.map(() => 0);
-  let runningWords = minWords;
   const target = section.budgetWords;
-
-  let improved = true;
-  while (improved) {
-    improved = false;
-    // Hydrate lowest-tier blocks first (tie-breaking in favor of Solid Core / higher priority)
-    const order = activeBlocks
-      .map((blk, idx) => ({ blk, idx, tier: tiers[idx] }))
-      .filter((item) => item.tier + 1 < wordMatrix[item.idx].length)
-      .sort((a, b) => {
-        if (a.tier !== b.tier) return a.tier - b.tier;
-
-        return b.blk.priority - a.blk.priority;
-      });
-
-    for (const item of order) {
-      const nextTier = item.tier + 1;
-      const delta = wordMatrix[item.idx][nextTier] - wordMatrix[item.idx][item.tier];
-      if (Math.abs(runningWords + delta - target) <= Math.abs(runningWords - target)) {
-        tiers[item.idx] = nextTier;
-        runningWords += delta;
-        improved = true;
-        break;
-      }
-    }
-  }
-
-  const chosen=section.authoredLayout;
-  if(chosen && target===chosen.budget && Object.keys(chosen.sentences).length===activeBlocks.length){
-    const saved=activeBlocks.map((b,i)=>candidates[i].findIndex(v=>v.text===chosen.sentences[b.id]));
-    if(saved.every(i=>i>=0))saved.forEach((index,i)=>{tiers[i]=index});
+  const chosen = section.authoredLayout;
+  const saved = chosen && activeBlocks.map((block,i) => candidates[i].findIndex(v => v.text === chosen.sentences[block.id]));
+  let tiers:number[];
+  if (saved && saved.every(index => index >= 0)) {
+    tiers = saved;
+    if (target !== chosen.budget) resizeAuthoredTiers(tiers, wordMatrix, target, activeBlocks);
+  } else {
+    tiers = initialSectionTiers(activeBlocks, wordMatrix, minWords, target);
   }
   const tiersById = {};
   const sentencesById = {};

@@ -7,7 +7,7 @@ import {ConnectionDialog} from './document-tools';
 type Mark = {start:number; end:number; bold:boolean; italic:boolean};
 export type PaperBlock = {kind:'body'|'heading'; align:'left'|'center'; text:string; marks:Mark[]};
 export type PaperDraft = {title:string; limit:number; blocks:PaperBlock[]; studySample?:boolean};
-type Props = {onBuild:(draft:PaperDraft,useModel:boolean)=>void; busy:boolean; error:string; hasSaved:boolean;
+type Props = {onBuild:(draft:PaperDraft,useModel:boolean)=>void; phase:'naming'|'wordings'|null; onSkipWordings:()=>void; error:string; hasSaved:boolean;
   model:string; onModelChange:(model:string)=>void; onCancel:()=>void; onResume:()=>void};
 const draftKey = 'wordshift.paper-input.v1';
 const emptyDraft = ():PaperDraft => ({title:'', limit:150, blocks:[]});
@@ -84,7 +84,8 @@ function paragraph(block:PaperBlock) {
   return p;
 }
 
-export function PaperInput({onBuild,busy,error,hasSaved,onResume,onCancel,model,onModelChange}:Props) {
+export function PaperInput({onBuild,phase,onSkipWordings,error,hasSaved,onResume,onCancel,model,onModelChange}:Props) {
+  const busy = phase !== null;
   const [initial] = useState(readDraft);
   const [title, setTitle] = useState(initial.title);
   const [limit, setLimit] = useState(String(initial.limit));
@@ -233,11 +234,12 @@ export function PaperInput({onBuild,busy,error,hasSaved,onResume,onCancel,model,
       {toolbarButton('Undo','undo',<><Undo2 size={16}/><span>Undo</span></>)}
     </div>
     {(words > 0 || busy) && <div className="paper-naming">
-      {busy ? <><span role="status">Naming untitled paragraphs{model?' with '+model:''}…</span>
-        <button type="button" onClick={()=>build(false)}>Use paragraph labels now</button>
+      {busy ? <><span role="status">{phase==='wordings'?'Preparing shorter and longer wordings':'Naming untitled paragraphs'}{model?' with '+model:''}…</span>
+        {phase==='wordings'? <button type="button" onClick={onSkipWordings}>Open without previews</button> :
+          <button type="button" onClick={()=>build(false)}>Use paragraph labels now</button>}
         <button type="button" onClick={onCancel}>Cancel import</button></> :
         <><label><input type="checkbox" checked={useModel} onChange={e=>setUseModel(e.target.checked)}/>
-          Send untitled paragraphs to {model || 'a connected model'} for section titles</label>
+          Use {model || 'a connected model'} for section titles and shorter and longer preview wordings</label>
           <button type="button" onClick={()=>setSettings(true)}>{model ? 'Model settings' : 'Connect a model'}</button></>}
     </div>}
     <article data-paper-intake="" className="intake-page">

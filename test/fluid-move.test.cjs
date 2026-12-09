@@ -38,6 +38,29 @@ function manuscript() {
   };
 }
 
+test('resizing uses only directional wordings and retains the displayed text of unchanged sentences', () => {
+  const catalog = {
+    sample:block('sample',['Here.', 'Right over here.', 'It happened right over here.']),
+    method:block('method',['Four separate conditions.', 'We tested four separate conditions.', 'We tested each of the four separate conditions.']),
+    unchanged:block('unchanged',['Same length.', 'Keep intact.'])
+  };
+  const current = {sample:'Here.', method:'We tested four separate conditions.', unchanged:'Keep intact.'};
+  const draft = {catalog, sections:[section('methods',current)], shelfIds:[]};
+  const countAt = target => computeSectionHydration({...draft.sections[0], budgetWords:target},catalog).sentencesById;
+  const shrunk = squeeze(draft,'methods',6);
+  assert.deepEqual(lines(shrunk.draft,'methods'), {...current, method:'Four separate conditions.'});
+  const grown = squeeze(draft,'methods',10);
+  assert.deepEqual(lines(grown.draft,'methods'), {...current, sample:'Right over here.'});
+  let previous = countAt(1);
+  for (let target=2; target<=20; target++) {
+    const next = countAt(target);
+    assert.equal(next.unchanged,'Keep intact.');
+    for (const id of Object.keys(current)) assert.ok(D.count(next[id]) >= D.count(previous[id]));
+    previous = next;
+  }
+  assert.deepEqual(countAt(draft.sections[0].budgetWords),current);
+});
+
 test('the default study example keeps its original cards and only the extended example adds saved wordings', () => {
   const original=createInitialCatalog(), extended=createInitialCatalog(true);
   assert.equal(original.context.label,'Name-based room listings');

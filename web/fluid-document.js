@@ -24,6 +24,14 @@
       const locations = D.unitCoverages(raw);
       const warnings = [];
       const reserved = new Set(raw.units.map(u => u.fluid?.id ?? u.id));
+      // Formatting follows repeated sentences by occurrence, even if a neighbour was shelved.
+      const styledPassages = new Map();
+      for (const [id, row] of Object.entries(raw.paperLayout || {})) {
+        if (!id.startsWith('passage-') || reserved.has(id)) continue;
+        const key = row.section + '\n' + row.source;
+        const queue = styledPassages.get(key) || [];
+        queue.push(id); styledPassages.set(key,queue); reserved.add(id);
+      }
       const nextFormat = new Map(), nextLinks = new Map();
       function freeId(base) {
         let id = base;
@@ -106,7 +114,8 @@
         const blockIds = [], sentences = Object.create(null), leading = new Map(), order = new Map();
         let cursor = 0, endOfPrevious = 0;
         function insert(textPart, start, unit) {
-          const blockId = unit?.fluid?.id ?? unit?.id ?? freeId('passage-' + docSection.id + '-' + (blockIds.length + 1));
+          const blockId = unit?.fluid?.id ?? unit?.id ?? styledPassages.get(id + '\n' + textPart)?.shift() ??
+            freeId('passage-' + docSection.id + '-' + (blockIds.length + 1));
           makeBlock(unit,blockId,textPart,theme,docSection.locked);
           leading.set(blockId,text.slice(endOfPrevious,start));order.set(blockId,blockIds.length);
           blockIds.push(blockId);sentences[blockId] = textPart;endOfPrevious = start + textPart.length;
@@ -135,9 +144,13 @@
       return {catalog,sections,shelfIds,wordLimit:raw.budget};
     }
 
-    function projectDraft(draft, baseline, seed) {
+    function projectDraft(draft, baseline, seed, paperLayout) {
       const result = clone(baseline || D.create());
-      if(seed) Object.assign(result,{title:'Finding a study room on a phone (fictional abstract)',sections:[],draft:null,units:[],shelf:[]});
+      if (paperLayout) result.paperLayout = paperLayout;
+      if(seed) {
+        delete result.paperLayout;
+        Object.assign(result,{title:'Finding a study room on a phone (fictional abstract)',sections:[],draft:null,units:[],shelf:[]});
+      }
       const oldSections = new Map(result.sections.map(s => [s.id,s]));
       const oldWorking = new Map(result.sections.map(s => [s.id,workingText(result,s)]));
       const oldUnits = new Map(result.units.map(u => [u.id,u]));
@@ -160,8 +173,10 @@
         }
         const former=oldUnits.get(unitId);
         const source = block.sourceText || block.tiers.at(-1) || text;
-        const variants = former?.variants || ['', '', '',source];
+        const sourceEdited = former && source !== (former.fluid?.sourceText ?? former.variants[3]);
+        const variants = !sourceEdited && former?.variants || ['', '', '',source];
         const unit = former ? {...former,variants:[...variants]} : {id:unitId,variants:[...variants],level:3,coverageNotes:['','','',''],omissions:[]};
+        if (sourceEdited) {unit.level=3; unit.coverageNotes=['','','','']; delete unit.beforeLevel;}
         usedUnits.add(unitId);nextLinks.set(id,unitId);
         const oldText = former?.anchor ?? former?.variants[former.level];
         const protectedPhrases = p.phrases || [];
@@ -256,8 +271,8 @@
       const serialized=D.serialize(next);
       storage.setItem(STORAGE,serialized);saved=serialized;project=next;
     }
-    function persist(draft, seed=false) {
-      const next=projectDraft(draft,project,seed);
+    function persist(draft, seed=false, paperLayout) {
+      const next=projectDraft(draft,project,seed,paperLayout);
       write(next.project);linked=next.links;format=next.format;
     }
     function reset(draft) {
@@ -267,7 +282,7 @@
       return load(project);
     }
     const initial=project ? load(project) : reset(initialStudyDraft);
-    return {initial,isCurrent:()=>storage.getItem(STORAGE)===saved,get title(){return project.title;},get notices(){return notices.slice();},project:()=>clone(project),save:persist,reset,
+    return {initial,isCurrent:()=>storage.getItem(STORAGE)===saved,get title(){return project.title;},get notices(){return notices.slice();},project:()=>clone(project),save:(draft,layout)=>persist(draft,false,layout),reset,
       replaceProject(raw){const validated=D.validate(raw);const oldLinks=linked,oldFormat=format;
         try{const draft=load(validated);write(validated);return draft;}
         catch(error){linked=oldLinks;format=oldFormat;throw error;}

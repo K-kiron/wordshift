@@ -5,10 +5,10 @@ export const SECTION_THEMES = {
   problem: {
     key: 'problem',
     defaultTitle: 'Background',
-    liquidBg: 'linear-gradient(180deg, #DBEAFE 0%, #BFDBFE 100%)',
-    liquidFill: 'linear-gradient(90deg, rgba(59,130,246,0.28) 0%, rgba(96,165,250,0.12) 100%)',
-    borderColor: '#60A5FA',
-    headerText: 'text-blue-900',
+    liquidBg: 'linear-gradient(#e1ebfc, #d9e7fb)',
+    liquidFill: 'linear-gradient(90deg, #bdd3f547, #bbd3f624)',
+    borderColor: '#9eafc7',
+    headerText: 'text-slate-950',
     accentDot: 'bg-blue-600',
     pillTint: 'bg-blue-50/90 text-blue-950 border-blue-300/90',
     manuscriptHighlight: 'bg-blue-100/90 decoration-blue-500',
@@ -18,41 +18,41 @@ export const SECTION_THEMES = {
   method: {
     key: 'method',
     defaultTitle: 'Methods',
-    liquidBg: 'linear-gradient(180deg, #E0E7FF 0%, #C7D2FE 100%)',
-    liquidFill: 'linear-gradient(90deg, rgba(99,102,241,0.28) 0%, rgba(129,140,248,0.12) 100%)',
-    borderColor: '#818CF8',
-    headerText: 'text-indigo-950',
-    accentDot: 'bg-indigo-600',
-    pillTint: 'bg-indigo-50/90 text-indigo-950 border-indigo-300/90',
-    manuscriptHighlight: 'bg-indigo-100/90 decoration-indigo-500',
-    ghostCallout: 'border-indigo-300 bg-indigo-50/55 text-indigo-900/75',
-    marginRule: 'border-l-indigo-500'
+    liquidBg: 'linear-gradient(#e0eeda, #dbe9d6)',
+    liquidFill: 'linear-gradient(90deg, #c2d8b94d, #bdd0b42b)',
+    borderColor: '#a7b7a0',
+    headerText: 'text-slate-950',
+    accentDot: 'bg-green-700',
+    pillTint: 'bg-green-50/90 text-green-950 border-green-300/90',
+    manuscriptHighlight: 'bg-green-100/90 decoration-green-600',
+    ghostCallout: 'border-green-300 bg-green-50/55 text-green-900/75',
+    marginRule: 'border-l-green-600'
   },
   validation: {
     key: 'validation',
     defaultTitle: 'Results',
-    liquidBg: 'linear-gradient(180deg, #CCFBF1 0%, #99F6E4 100%)',
-    liquidFill: 'linear-gradient(90deg, rgba(13,148,136,0.26) 0%, rgba(45,212,191,0.12) 100%)',
-    borderColor: '#2DD4BF',
-    headerText: 'text-teal-950',
-    accentDot: 'bg-teal-600',
-    pillTint: 'bg-teal-50/90 text-teal-950 border-teal-300/90',
-    manuscriptHighlight: 'bg-teal-100/90 decoration-teal-500',
-    ghostCallout: 'border-teal-300 bg-teal-50/55 text-teal-900/75',
-    marginRule: 'border-l-teal-500'
+    liquidBg: 'linear-gradient(#f9eed7, #f1e6d0)',
+    liquidFill: 'linear-gradient(90deg, #e6cd9a38, #e2ce9f28)',
+    borderColor: '#beaf90',
+    headerText: 'text-slate-950',
+    accentDot: 'bg-amber-700',
+    pillTint: 'bg-amber-50/90 text-amber-950 border-amber-300/90',
+    manuscriptHighlight: 'bg-amber-100/90 decoration-amber-700',
+    ghostCallout: 'border-amber-300 bg-amber-50/55 text-amber-900/75',
+    marginRule: 'border-l-amber-600'
   },
   impact: {
     key: 'impact',
     defaultTitle: 'Conclusion',
-    liquidBg: 'linear-gradient(180deg, #FFE4E6 0%, #FECDD3 100%)',
-    liquidFill: 'linear-gradient(90deg, rgba(225,29,72,0.24) 0%, rgba(251,113,133,0.12) 100%)',
-    borderColor: '#FB7185',
-    headerText: 'text-rose-950',
-    accentDot: 'bg-rose-600',
-    pillTint: 'bg-rose-50/90 text-rose-950 border-rose-300/90',
-    manuscriptHighlight: 'bg-rose-100/90 decoration-rose-500',
-    ghostCallout: 'border-rose-300 bg-rose-50/55 text-rose-900/75',
-    marginRule: 'border-l-rose-500'
+    liquidBg: 'linear-gradient(#e8dff3, #e1d9ed)',
+    liquidFill: 'linear-gradient(90deg, #c3b0de47, #c6b8db2b)',
+    borderColor: '#b3a7c4',
+    headerText: 'text-slate-950',
+    accentDot: 'bg-violet-600',
+    pillTint: 'bg-violet-50/90 text-violet-950 border-violet-300/90',
+    manuscriptHighlight: 'bg-violet-100/90 decoration-violet-600',
+    ghostCallout: 'border-violet-300 bg-violet-50/55 text-violet-900/75',
+    marginRule: 'border-l-violet-500'
   },
   translation: {
     key: 'translation',
@@ -78,30 +78,60 @@ export type ContentBlock = {
   squeezedFrom?:{sectionId:string, index:number, restoreAt:number, text?:string},
   authorFacts?:Fact[], extraWordings?:string[], extraFacts?:Record<string,string[]>
 };
-function studySentence(id:string,label:string,sourceText:string,theme:string|null):ContentBlock {
-  return {id,label,sourceText,priority:25,solid:false,lastSectionKey:theme,unplacedNote:theme===null,
-    tiers:[sourceText],reframedLead:{}};
+export function createInitialCatalog(sampleWordings=false):Record<string,ContentBlock> {
+  function studySentence(id:string, label:string, sourceText:string, theme:string|null,
+    extraFacts:Record<string,string[]>, priority=25):ContentBlock {
+    return {id,label,sourceText,priority:sampleWordings?priority:25,solid:false,lastSectionKey:theme,unplacedNote:theme===null,
+      tiers:[sourceText],reframedLead:{},...(sampleWordings && {extraWordings:Object.keys(extraFacts),extraFacts})};
+  }
+  return {
+    context:studySentence('context',sampleWordings?'Room listings':'Name-based room listings',
+      'Campus libraries often list study rooms by name, even when students care more about finding a room near their next class.','problem',{
+        'Students may prefer rooms near their next class over listings by name.':['context-location'],
+        'Campus libraries often list rooms by name, but students may prefer rooms near their next class.':['context-listing','context-location'],
+        'Campus libraries often list study rooms by name, though students may prefer a room near their next class.':['context-listing','context-location']
+      }),
+    screen:studySentence('screen','Small-screen comparison',
+      'On a small screen, readers must compare room names, floors, and seat counts while remembering which rooms they have already checked.','problem',{
+        'Readers on small screens must compare room names, floors, and seat counts.':['screen-comparison'],
+        'On small screens, readers compare room names, floors, and seat counts while tracking rooms already checked.':['screen-comparison','screen-memory']
+      },20),
+    cohort:studySentence('cohort','24 participants',
+      'Each of the 24 students tried both the room list and the floor map on the same phone.','method',{
+        'Each of 24 students tried both interfaces.':['cohort-sample'],
+        'All 24 students tried the room list and floor map on the same phone.':['cohort-sample','cohort-both','cohort-device']
+      }),
+    task:studySentence('task','Room-finding task',
+      'In each task, the student had to find a room with four seats near a specified classroom, then explain the choice aloud.','method',{
+        'Students sought a four-seat room near a specified classroom.':['task-criteria'],
+        'Students sought a room with four seats near a specified classroom and explained their choice aloud.':['task-criteria','task-aloud']
+      }),
+    outcome:studySentence('outcome','First-attempt accuracy',
+      'Eighteen students chose the intended room on their first attempt with the map, compared with twelve when they used the list in this simulation.','validation',{
+        'In simulation, more students chose the intended room on their first try using the map.':['outcome-simulation'],
+        'In the simulation, 18 students chose the intended room on their first try with the map versus 12 with the list.':['outcome-comparison','outcome-simulation']
+      }),
+    comments:studySentence('comments','Seat counts and walking distance',
+      'Several students said that the list made seat counts easier to scan, while the map made walking distance easier to judge.','validation',{
+        'Several students found seat counts easier to scan in the list.':['comments-list'],
+        'Several students found the list easier for scanning seat counts and the map easier for judging walking distances.':['comments-list','comments-map']
+      }),
+    implication:studySentence('implication','Ruling out distant rooms',
+      'A floor map may help readers rule out distant rooms, especially when several rooms on different floors have similar names.','impact',{
+        'Floor maps may help readers rule out distant rooms.':['implication-tentative'],
+        'A map may help exclude distant rooms with similar names on different floors.':['implication-tentative','implication-ambiguity']
+      }),
+    follow:studySentence('follow','Future walking-distance study',
+      'A future study could test this explanation in unfamiliar buildings and record how far students actually walk to class after making a booking.','impact',{
+        'Future work could test this explanation in unfamiliar buildings.':['follow-buildings'],
+        'Future work could test this in unfamiliar buildings and measure walking distance to class after booking.':['follow-buildings','follow-distance']
+      }),
+    order:studySentence('order','Interface order',
+      'Twelve participants tried the list first, and the other twelve tried the map first.',null,{
+        'Twelve tried the list first and twelve the map first.':['order-balance']
+      })
+  };
 }
-export const createInitialCatalog = ():Record<string,ContentBlock> => ({
-  context:studySentence('context','Name-based room listings',
-    'Campus libraries often list study rooms by name, even when students care more about finding a room near their next class.','problem'),
-  screen:studySentence('screen','Small-screen comparison',
-    'On a small screen, readers must compare room names, floors, and seat counts while remembering which rooms they have already checked.','problem'),
-  cohort:studySentence('cohort','24 participants',
-    'Each of the 24 students tried both the room list and the floor map on the same phone.','method'),
-  task:studySentence('task','Room-finding task',
-    'In each task, the student had to find a room with four seats near a specified classroom, then explain the choice aloud.','method'),
-  outcome:studySentence('outcome','First-attempt accuracy',
-    'Eighteen students chose the intended room on their first attempt with the map, compared with twelve when they used the list in this simulation.','validation'),
-  comments:studySentence('comments','Seat counts and walking distance',
-    'Several students said that the list made seat counts easier to scan, while the map made walking distance easier to judge.','validation'),
-  implication:studySentence('implication','Ruling out distant rooms',
-    'A floor map may help readers rule out distant rooms, especially when several rooms on different floors have similar names.','impact'),
-  follow:studySentence('follow','Future walking-distance study',
-    'A future study could test this explanation in unfamiliar buildings and record how far students actually walk to class after making a booking.','impact'),
-  order:studySentence('order','Interface order',
-    'Twelve participants tried the list first, and the other twelve tried the map first.',null)
-});
 export const createInitialSections = () => [
   {id:'sec-1',themeKey:'problem',title:'Background',blockIds:['context','screen'],budgetWords:42},
   {id:'sec-2',themeKey:'method',title:'Methods',blockIds:['cohort','task'],budgetWords:40},
@@ -478,18 +508,20 @@ export function dropPlan(base, drag, target, y, newId) {
   const {catalog,sections,shelfIds}=base;
   const id=drag.blockId, blk=catalog[id];
   const own=sections.find(s=>s.id===drag.fromSectionId);
+  if(!blk || !(drag.fromSectionId ? own?.blockIds.includes(id) : shelfIds.includes(id)))return null;
   if(own?.locked || sections.find(s=>s.id===target?.sectionId)?.locked)return null;
-  const same=own && target?.sectionId===own.id;
+  const same=own && target?.type==='section' && target.sectionId===own.id;
+  const wholeSection=same && target.beforeBlockId===undefined;
   const pull=drag.originZone==='manuscript' && drag.startY-y>=24;
-  if (pull && (!target || same)) {
+  if (pull && (!target || wholeSection)) {
     if (blk.solid) return null;
     return {draft:{...base,catalog:{...catalog,[id]:{...blk,solid:true}}},label:'Protect · '+blk.label,removed:[],anchor:id};
   }
-  if (!target || same || (target.type==='shelf' && !own)) return null;
+  if (!target || wholeSection || (target.type==='shelf' && !own)) return null;
   const sourceLines = own && computeSectionHydration(own,catalog).sentencesById;
   const movedText = own ? sourceLines[id] : shelfWording(blk).text;
   const rest=sections.flatMap(s=>{
-    if(s!==own)return [s];
+    if(s!==own || same)return [s];
     const blockIds=s.blockIds.filter(k=>k!==id);
     return blockIds.length || restorableIdeas(base,s.id).length ? [moveLayout(s,blockIds,sourceLines)]:[];
   });
@@ -504,19 +536,23 @@ export function dropPlan(base, drag, target, y, newId) {
   const tail=target.type==='tail' || target.type==='gap';
   const dest=tail?{...pickNextSectionSpec(sections),id:newId,blockIds:[],budgetWords:0}:sections.find(s=>s.id===target.sectionId);
   if (!dest || tail && rest.length>=12) return null;
-  const c={...catalog,[id]:{...blk,shelfText:undefined,squeezedFrom:undefined,shelfOrigin:undefined,lastSectionKey:dest.themeKey,unplacedNote:false}};
+  const blockIds=dest.blockIds.filter(k=>k!==id);
+  const slot=target.beforeBlockId==null ? blockIds.length : blockIds.indexOf(target.beforeBlockId);
+  if(slot<0 || (same && slot===dest.blockIds.indexOf(id)))return null;
+  blockIds.splice(slot,0,id);
+  const c=same?catalog:{...catalog,[id]:{...blk,shelfText:undefined,squeezedFrom:undefined,shelfOrigin:undefined,lastSectionKey:dest.themeKey,unplacedNote:false}};
   const destLines = {...computeSectionHydration(dest,catalog).sentencesById, [id]:movedText};
   const removed = tail || own ? [] : exchangeFromShelf(dest,c,destLines,movedText);
   for (const removedId of removed) {
     c[removedId] = {...catalog[removedId],shelfText:destLines[removedId],squeezedFrom:undefined,lastSectionKey:dest.themeKey,unplacedNote:false,
       shelfOrigin:{kind:'displaced',sectionId:dest.id,title:dest.title}};
   }
-  const section = moveLayout(dest,[...dest.blockIds.filter(k=>!removed.includes(k)),id],destLines);
+  const section = moveLayout(dest,blockIds.filter(k=>!removed.includes(k)),destLines);
   const insertion = tail ? newSectionAt(rest,sections,target.beforeId,section) : null;
   if (tail && !insertion) return null;
   const draft={...base,catalog:c,shelfIds:[...removed,...shelfIds.filter(k=>k!==id)],
     sections:insertion ? insertion.sections : rest.map(s=>s===dest?section:s)};
-  const label=insertion ? 'New section · '+dest.title+' '+insertion.location : 'Move to '+dest.title;
+  const label=insertion ? 'New section · '+dest.title+' '+insertion.location : (same?'Reorder in ':'Move to ')+dest.title;
   return {draft,removed,anchor:null,label:label+closed};
 }
 
@@ -526,6 +562,43 @@ export function sentencePatch(base, owner, id, newBlock, text){
   const budget=Object.values<string>(sentences).reduce((n,t)=>n+countWords(t),0);
   return {...base,catalog:{...base.catalog,[id]:newBlock},sections:base.sections.map(s=>s.id===owner.id?
     {...s,budgetWords:budget,authoredLayout:{budget,sentences}}:s)};
+}
+
+// The author's wording becomes the source for subsequent model requests and squeezes.
+export function editManuscriptSentence(base, owner, id:string, text:string, newId:number) {
+  const lines=computeSectionHydration(owner,base.catalog).sentencesById;
+  const block=base.catalog[id];
+  let ids=owner.blockIds;
+  const catalog={...base.catalog};
+  if(owner.locked) throw Error('This section is locked.');
+  if(block && lines[id]===text) return base;
+  if(!block) {
+    if(ids.length || !text) throw Error('This section changed. Reopen it to edit its current text.');
+    const fresh=buildCustomBlock(text,newId);
+    id=fresh.id;
+    catalog[id]={...fresh,lastSectionKey:owner.themeKey,originSectionKey:owner.themeKey,unplacedNote:false};
+    ids=[id];
+    lines[id]=text;
+  } else if(!text) {
+    if(isProtected(block)) throw Error('Release the protection or Solid Core anchor before deleting this idea.');
+    ids=ids.filter(key=>key!==id);
+    delete catalog[id]; delete lines[id];
+  } else {
+    const p=preservation(block);
+    if(p.exact) throw Error('Release the locked sentence in Adjust length before editing its wording.');
+    const conflict=p.phrases.find(phrase=>!phraseRetained(text,phrase,p));
+    if(conflict) throw Error('This edit would remove protected wording “'+conflict+'”. Release that protection in Adjust length first.');
+    const confirmed=allowedWordings(block,owner.themeKey,ids.indexOf(id)).find(option=>option.text===text);
+    if(p.facts.length && !confirmed) throw Error('This wording has not been confirmed to keep the protected meaning. Release the meaning protection in Adjust length before editing, then confirm the wording there.');
+    const confirmedFacts=confirmed?.facts ?? [];
+    const facts=factOptions(block).filter(f=>confirmedFacts.includes(f.id)).map(f=>({...f,tiers:[0],authoredText:text}));
+    catalog[id]={...block,sourceText:text,tiers:[text],extraWordings:[],extraFacts:{},authorFacts:facts,
+      label:id.startsWith('passage-')||id.startsWith('custom-')?(text.length>52?text.slice(0,50)+'…':text):block.label,
+      protection:{...p,reference:text,referenceFacts:confirmedFacts}};
+    lines[id]=text;
+  }
+  const section=moveLayout(owner,ids,lines);
+  return {...base,catalog,sections:base.sections.map(s=>s.id===owner.id?section:s)};
 }
 export function lengthChoices(block,section,index,currentText) {
   const candidates=allowedWordings(block,section.themeKey,index);

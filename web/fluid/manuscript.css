@@ -150,10 +150,6 @@
 .section-handle:hover,.section-handle:focus-visible{background:#ffffff85}
 .section-handle:focus-visible{outline:2px solid #4338ca;outline-offset:-2px}
 .instrument [data-track][data-ordering] *{cursor:grabbing}
-.instrument [data-order-source]{opacity:.65}
-.instrument [data-order-target]::after{content:"";position:absolute;inset-block:0;width:4px;background:#4338ca;box-shadow:0 0 0 1px white;z-index:35;pointer-events:none}
-.instrument [data-order-target=before]::after{left:0}
-.instrument [data-order-target=after]::after{right:0}
 .section-moves{display:flex;gap:6px}
 .section-moves button{min-height:28px;border:1px solid #cbd5e1;border-radius:5px;padding:2px 8px;background:white}
 .section-moves button:disabled{color:#94a3b8}

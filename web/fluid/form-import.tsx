@@ -145,7 +145,8 @@ export function FormImport({saved}: {saved: string | null}) {
       <header className="form-mast"><b>WordShift</b><span>Form import</span>
         <button onClick={()=>setSettings(true)} disabled={naming||mapping}>{model || 'Connect a model'}</button></header>
       <div className="form-page">
-        <h1>Import your form response</h1><p className="form-intro">Bring in the text you need to fit, along with the word limit from your form.</p>
+        <h1>Import your form response</h1><p className="form-intro">Bring in the text you need to fit, along with the word limit from your form.
+          {phase==='input' && <> <a className="form-paper-link" href="/import?view=paper">Write on manuscript paper</a></>}</p>
         <section className="form-paper">
           <header><FileText size={20} aria-hidden="true"/><h2>Application response</h2></header>
           <div className="form-layout">

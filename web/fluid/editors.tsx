@@ -120,7 +120,7 @@ export function BudgetFlag({value, domain, track, onPreview, onCommit, onEdit, d
     onKeyDown={e=>{if(!press.current && (e.key==='ArrowRight'||e.key==='ArrowLeft')){
       e.preventDefault();onCommit(Math.max(0,Math.min(20000,value+(e.key==='ArrowRight'?1:-1)*(e.shiftKey?10:1))));
     }}}>
-      <span>{value.toLocaleString('en-US')} WORDS LIMIT</span>
+      <span>{value.toLocaleString('en-US')} word limit</span>
       <span className="limit-glyph" aria-hidden="true">{phase==='idle'?'✎':phase==='dragging'?'↔':''}
         {phase==='holding'&&<svg viewBox="0 0 20 20"><circle cx="10" cy="10" r="8" pathLength="100"/></svg>}
       </span>
@@ -140,7 +140,7 @@ export function BudgetEditor({initial,actual,onSave,onClose}){
   </EditorDialog>;
 }
 
-export function HighlightedWording({text, phrases, previousText, committed=false}:{text:string, phrases:string[], previousText?:string, committed?:boolean}) {
+export function HighlightedWording({text, phrases, previousText, committed=false, marks=[]}:{text:string, phrases:string[], previousText?:string, committed?:boolean, marks?:{start:number,end:number,bold:boolean,italic:boolean}[]}) {
   const changes=React.useMemo(()=>{
     const added:{start:number,end:number}[]=[], deleted=new Map<number,string>();
     if(previousText!==undefined && previousText!==text){
@@ -165,14 +165,18 @@ export function HighlightedWording({text, phrases, previousText, committed=false
       spans.push({start,end,phrase});
     }
   }
-  if (!spans.length&&!changes.added.length&&!changes.deleted.size) return <>{text}</>;
+  if (!spans.length&&!changes.added.length&&!changes.deleted.size&&!marks.length) return <>{text}</>;
+  for(const m of marks){boundaries.add(m.start);boundaries.add(m.end)}
   for(const {start,end} of changes.added){boundaries.add(start);boundaries.add(end)}
   for(const index of changes.deleted.keys())boundaries.add(index);
   const cuts=[...boundaries].sort((a,b)=>a-b);
   return <>{cuts.map((start,i)=>{
     const end=cuts[i+1]??start, segment=text.slice(start,end);
     const matches=spans.filter(span=>span.start<=start && span.end>=end);
-    const wording=matches.length && segment ? <mark data-exact-phrase={matches[0].phrase} title={matches.map(span=>'Exact words · '+span.phrase).join(' / ')}>{segment}</mark> : segment;
+    let wording:React.ReactNode=matches.length && segment ? <mark data-exact-phrase={matches[0].phrase} title={matches.map(span=>'Exact words · '+span.phrase).join(' / ')}>{segment}</mark> : segment;
+    const style=marks.find(m=>start>=m.start && start<m.end);
+    if(style?.italic) wording=<em>{wording}</em>;
+    if(style?.bold) wording=<strong>{wording}</strong>;
     const removed=changes.deleted.get(start);
     return <React.Fragment key={start}>
       {removed&&<span data-preview-cut={committed?undefined:removed} data-rewrite-cut={committed?removed:undefined} role="img" aria-label={(committed?'Removed: ':'Possible cut: ')+removed.trim()}/>}

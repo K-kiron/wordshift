@@ -15,12 +15,16 @@ import { SentenceWordings } from './sentence-length';
 import { SectionHeading, type SectionDrag } from './section-heading';
 import { BarResizeGuides, type BarComparison, placeComparisons } from './bar-resize-feedback';
 import { CardMoveMenu } from './card-move-menu';
+import { CardStack, restingCardCenters } from './card-stack';
+import {currentMarks, paperParagraphs} from './paper-layout';
+import {WriteSentence} from './write-sentence';
+import {editManuscriptSentence} from './model';
 
-export function openManuscript() {
-  const catalog=createInitialCatalog();
+export function openManuscript(storage: Pick<Storage,'getItem'|'setItem'> = localStorage, sampleWordings=false) {
+  const catalog=createInitialCatalog(sampleWordings);
   for(const b of Object.values(catalog)){b.originSectionKey=b.lastSectionKey;b.nativeChecked=true}
   const draft={catalog,sections:createInitialSections(),shelfIds:[...INITIAL_SHELF_IDS],wordLimit:DEFAULT_WORD_LIMIT};
-  return (window as any).WordShiftFluidDocument.open(localStorage,draft,computeSectionHydration,factOptions);
+  return (window as any).WordShiftFluidDocument.open(storage,draft,computeSectionHydration,factOptions);
 }
 
 // Changes elsewhere in the manuscript do not invalidate a section's wording or protections.
@@ -30,6 +34,12 @@ function sameDraftSection(left,right,id:string){
 }
 
 export default function App({session}) {
+  const [mode,setMode]=useState<'write'|'adjust'>(()=>new URLSearchParams(location.search).get('view')==='write'?'write':'adjust');
+  const [wordDelta,setWordDelta]=useState(0);
+  const [writingDirty,setWritingDirty]=useState(false);
+  const activeWriting=useRef<{owner:string,id:string,original:string,text:string}|null>(null);
+  const [writeError,setWriteError]=useState('');
+  const caret=useRef<{id:string,offset:number}|null>(null);
   const [wordLimit,setWordLimit]=useState<number>(session.initial.wordLimit);
   const [storageError,setStorageError]=useState('');
   useEffect(()=>{
@@ -86,6 +96,7 @@ export default function App({session}) {
   // - blockDrag: { blockId, originZone: 'shelf'|'bar'|'manuscript', fromSectionId, startX, startY, curX, curY, active, hoverTarget }
   const [dividerDrag, setDividerDrag] = useState(null);
   const [blockDrag, setBlockDrag] = useState(null);
+  const cardMoved=useRef(false);
 
   // DOM Refs for exact hit-testing and trajectory animations
   const barTrackRef = useRef(null);
@@ -191,6 +202,7 @@ export default function App({session}) {
     latestStateRef.current=next;
   },[]);
   const project=useMemo(()=>session.project(),[session,sections,shelfIds,catalog,wordLimit]);
+  const paperLayout=project.paperLayout || {};
   const pendingChanges=useMemo(()=>project.draft?(window as any).WordShiftDocument.pending(project):[],[project]);
   function replaceProject(next){
     const draft=session.replaceProject(next);
@@ -206,12 +218,12 @@ export default function App({session}) {
     customCounterRef.current=Math.max(customCounterRef.current,1+maxCustom);
     displayDraft(draft);
   }
-  const applyDraft=useCallback(d=>{
+  const applyDraft=useCallback((d,layout?)=>{
     const previous=latestStateRef.current;
     const next={...d,wordLimit:d.wordLimit??previous.wordLimit};
     const before=previousEdit.current;
     previousEdit.current=null;
-    try{session.save(next)}catch(error){
+    try{session.save(next,layout)}catch(error){
       setStorageError(error instanceof Error?error.message:'The draft could not be saved.');
       return false;
     }
@@ -624,6 +636,7 @@ export default function App({session}) {
     const preview=dividerDrag?.secId===section.id&&livePreview?.scope==='section'&&livePreview.id===section.id;
     if(preview || (status && !status.focusId)){
       comparisons.push({id:section.id,title:section.title,start:totalVisualBarWords,
+        density:preview?sectionPreview?.density:undefined,
         reference:preview?dividerDrag.startBudget:section.hydration.actualWords,
         target:preview?livePreview.targetWords:status.targetWords,state:preview?'preview':status.state});
     }
@@ -631,16 +644,19 @@ export default function App({session}) {
   }
   // A target can extend into a neighbour or beyond the current draft. Keep its endpoint on the axis.
   const scaleMaxWords=Math.min(Number.MAX_SAFE_INTEGER,Math.max(totalVisualBarWords,
-    dividerDrag?.scaleWords??limitPreview?.domain??Math.max(SCALE_MAX_BASE,totalVisualBarWords*1.18,wordLimit*1.12),
+    dividerDrag?.scaleWords??limitPreview?.domain??Math.max(SCALE_MAX_BASE,totalVisualBarWords*1.12,wordLimit*1.12),
     ...comparisons.map(c=>c.start+Math.max(c.reference,c.target))));
   const barFeedback=placeComparisons(comparisons,scaleMaxWords,axisWidth);
 
-  const isWithinLimit = totalActualWords <= visibleLimit;
+  const isWithinLimit = totalVisualBarWords <= visibleLimit;
   const limitLeftPct = 100*(visibleLimit/scaleMaxWords);
-  const ticksTarget=Math.max(2,Math.min(8,Math.floor(axisWidth/84)));
+  const ticksTarget=Math.max(2,Math.min(4,Math.floor(axisWidth/100)));
   const rough=scaleMaxWords/ticksTarget, magnitude=10**Math.floor(Math.log10(rough));
   const tickStep=magnitude*([1,2,2.5,5,10].find(step=>step>=rough/magnitude)??10);
   const rulerTicks=Array.from({length:Math.floor(scaleMaxWords/tickStep)+1},(_,i)=>i*tickStep);
+  const minorStep=tickStep/4;
+  const minorTicks=Array.from({length:Math.floor(scaleMaxWords/minorStep)},(_,i)=>i+1)
+    .filter(i=>i%4!==0).map(i=>i*minorStep);
   const sectionDetails=hydratedSections.find(sec=>sec.id===detailId);
   const segmentPixels=sec=>spanWords(sec)*axisWidth/scaleMaxWords;
   function commitWordLimit(n) {
@@ -658,7 +674,7 @@ export default function App({session}) {
     if(!window.confirm('Open the 170-word study-room example? Undo restores your current document.'))return;
     const oldProject=session.project();setInspect(null);setCompletedGestures({squeeze:false,displaceOrTail:false,hoverGhost:false});
     setOverPull(false);
-    const freshCat=createInitialCatalog();
+    const freshCat=createInitialCatalog(true);
     Object.values(freshCat).forEach((b) => {
       b.originSectionKey = b.lastSectionKey;
       b.nativeChecked = true;
@@ -806,8 +822,8 @@ export default function App({session}) {
   };
 
   const startBlockPointerGesture = (e, blockId, originZone, fromSectionId = null) => {
-    // Ignore right-clicks
-    if (e.button!==0 || dividerDrag || blockDrag) return;
+    if (!e.isPrimary || e.button!==0 || dividerDrag || blockDrag || sectionDrag) return;
+    cardMoved.current=false;
     suppressCardClick.current=null;
     setPhysicsWhisper(null);
     e.stopPropagation();
@@ -820,14 +836,25 @@ export default function App({session}) {
       startY: e.clientY,
       curX: e.clientX,
       curY: e.clientY,
+      rows:Object.fromEntries(Object.entries<HTMLElement>(sectionDomRefs.current).filter(([,el])=>el)
+        .map(([id,el])=>[id,restingCardCenters(el)])),
+      detailRows:detailPanel.current ? restingCardCenters(detailPanel.current) : [],
       active: false,
       hoverTarget: null
     });
   };
 
   // Hit-test cursor (x, y) against Top Shelf, Section Bars, and Right Drop-Tail
-  const hitTestDropZones = useCallback((x, y) => {
+  const hitTestDropZones = useCallback((x, y,drag) => {
     const pad = 8;
+    function inSection(sectionId:string,el:HTMLElement,top:number,rows:ReturnType<typeof restingCardCenters>) {
+      const previous=drag.hoverTarget;
+      if(previous?.type==='section' && previous.sectionId===sectionId) {
+        const slot=el.querySelector('[data-card-slot]')?.getBoundingClientRect();
+        if(slot?.height && y>=slot.top && y<=slot.bottom)return previous;
+      }
+      return {type:'section',sectionId,beforeBlockId:rows.find(row=>row.id!==drag.blockId && y-top<row.center)?.id??null};
+    }
     if (shelfZoneRef.current) {
       const r = shelfZoneRef.current.getBoundingClientRect();
       if (x >= r.left - pad && x <= r.right + pad && y >= r.top - pad && y <= r.bottom + pad) {
@@ -842,7 +869,7 @@ export default function App({session}) {
       if(x>=r.left&&x<=r.right&&y>=r.top&&y<=r.bottom){
         const gap=el.querySelector('[data-detail-gap]')?.getBoundingClientRect();
         if(gap&&x>=gap.left&&x<=gap.right&&y>=gap.top&&y<=gap.bottom)return {type:'gap',beforeId:id};
-        return {type:'section',sectionId:id};
+        return inSection(id,el,r.top,drag.detailRows);
       }
     }
 
@@ -865,7 +892,7 @@ export default function App({session}) {
       if (!el) continue;
       const r = el.getBoundingClientRect();
       if (x >= r.left && x <= r.right && y >= r.top - 14 && y <= r.bottom + 14) {
-        return { type: 'section', sectionId: sec.id };
+        return inSection(sec.id,el,r.top,drag.rows[sec.id]??[]);
       }
     }
 
@@ -881,14 +908,18 @@ export default function App({session}) {
       const dy = e.clientY - blockDrag.startY;
       const dist = Math.hypot(dx, dy);
 
-      if (!blockDrag.active && dist < 5) return;
+      if (!cardMoved.current && dist < 5) return;
 
-      if (!blockDrag.active) {
+      if (!cardMoved.current) {
+        cardMoved.current=true;
+        suppressCardClick.current=blockDrag.blockId;
+        setHoveredBlockId(null);
         document.body.style.userSelect = 'none';
         document.body.style.cursor = 'grabbing';
+        if(e.pointerType==='touch') barTrackRef.current?.setPointerCapture(e.pointerId);
       }
 
-      const target = hitTestDropZones(e.clientX, e.clientY);
+      const target = hitTestDropZones(e.clientX, e.clientY,blockDrag);
       setBlockDrag((prev) =>
         prev
           ? {
@@ -906,12 +937,11 @@ export default function App({session}) {
       if(e.pointerId!==blockDrag.pointer)return;
       document.body.style.userSelect='';document.body.style.cursor='';
       setBlockDrag(null);
-      if(!blockDrag.active)return;
-      suppressCardClick.current=blockDrag.blockId;
-      const target=hitTestDropZones(e.clientX,e.clientY);
+      if(!cardMoved.current)return;
+      const target=hitTestDropZones(e.clientX,e.clientY,blockDrag);
       const base=latestStateRef.current;
       const plan=dropPlan(base,blockDrag,target,e.clientY,'sec-'+secIdCounterRef.current);
-      if(!plan){showWhisper('No change · release on a different section or the shelf');return;}
+      if(!plan)return;
       if(target?.type==='tail' || target?.type==='gap')secIdCounterRef.current++;
       commitDrop(base,plan);
     };
@@ -972,12 +1002,21 @@ export default function App({session}) {
   };
 
   const hoveredShelfBlock =
-    hoveredBlockId && shelfIds.includes(hoveredBlockId) ? catalog[hoveredBlockId] : null;
+    !blockDrag?.active && hoveredBlockId && shelfIds.includes(hoveredBlockId) ? catalog[hoveredBlockId] : null;
 
   const hoveredOrigin=hoveredShelfBlock?shelfOrigin(hoveredShelfBlock,sections):null;
   const draggedBlockObj = blockDrag?.active ? catalog[blockDrag.blockId] : null;
   const current=latestStateRef.current;
-  const preview=blockDrag?.active && dropPlan(current,blockDrag,blockDrag.hoverTarget,blockDrag.curY,'sec-'+secIdCounterRef.current);
+  const dropTarget=blockDrag?.hoverTarget;
+  const pullToAnchor=blockDrag?.originZone==='manuscript' && blockDrag.startY-blockDrag.curY>=24;
+  const preview=useMemo(()=>blockDrag?.active && dropPlan(current,blockDrag,dropTarget,blockDrag.curY,'sec-'+secIdCounterRef.current),
+    [current,blockDrag?.active,blockDrag?.blockId,dropTarget?.type,dropTarget?.sectionId,dropTarget?.beforeBlockId,dropTarget?.beforeId,pullToAnchor]);
+  const placement=preview && !preview.anchor ? preview.draft : null;
+  const paperSections=useMemo(()=>placement ? placement.sections.map(sec=>({...sec,hydration:computeSectionHydration(sec,placement.catalog)}))
+    : hydratedSections,[placement,hydratedSections]);
+  function slotCard(id:string) {
+    return <span key={'slot-'+id} data-card-slot={id} aria-hidden="true">{catalog[id].label}</span>;
+  }
   const growOwner=expandBlock&&sections.find(s=>s.blockIds.includes(expandBlock));
   const guide=hydratedSections.find(s=>s.id===(dividerDrag?.secId||guideSec));
   const hint=guide?squeeze(current,guide.id,computeSectionHydration(current.sections.find(s=>s.id===guide.id),catalog).actualWords).hint:'';
@@ -993,6 +1032,119 @@ export default function App({session}) {
     <input type="checkbox" checked={!!catalog[id].solid} disabled={locked}
       aria-label={'Solid Core · '+catalog[id].label} onChange={e=>setAnchor(id,e.currentTarget.checked)}/>
   </label>;
+  function focusWriting(owner:string,id:string,text:string) {
+    activeWriting.current={owner,id,original:text,text};
+    caret.current={id,offset:caret.current?.id===id?caret.current.offset:0};
+  }
+  function trackWriting(id:string,text:string) {
+    const edit=activeWriting.current;
+    if(!edit || edit.id!==id) return;
+    edit.text=text;
+    setWritingDirty(text!==edit.original);
+    if(text!==edit.original) {
+      if(pendingLuna.current.has(edit.owner)) cancelLuna(edit.owner);
+      setWriteError('');
+    }
+    if(text.length<=300000) setWordDelta(countWords(text)-countWords(edit.original));
+    else setWriteError('Use up to 300,000 characters for a manuscript.');
+  }
+  function finishWriting(id:string,text:string) {
+    const edit=activeWriting.current;
+    activeWriting.current=null;setWordDelta(0);setWritingDirty(false);
+    if(!edit || edit.id!==id || text===edit.original) return true;
+    const base=latestStateRef.current;
+    const owner=base.sections.find(s=>s.id===edit.owner);
+    try {
+      if(!owner || (computeSectionHydration(owner,base.catalog).sentencesById[id]??'')!==edit.original)
+        throw Error('This sentence changed while you were editing. Its latest wording is on the page.');
+      const before=session.project();
+      const next=editManuscriptSentence(base,owner,id,text,customCounterRef.current);
+      const layout=before.paperLayout;
+      if(layout?.[id]) {
+        if(text) layout[id]={...layout[id],marks:currentMarks(layout[id],text),source:text};
+        else delete layout[id];
+      }
+      remember(base,session.project());
+      if(!applyDraft(next,layout)) return false;
+      if(!base.catalog[id]) customCounterRef.current++;
+      setWriteError('');
+      return true;
+    } catch(e) {
+      setWriteError(e instanceof Error?e.message:'Could not apply this edit.');
+      return false;
+    }
+  }
+  function blurWriting() {
+    if(document.activeElement instanceof HTMLElement && document.activeElement.hasAttribute('data-write-sentence'))
+      document.activeElement.blur();
+  }
+  useEffect(()=>{
+    const onHidden=()=>{if(document.visibilityState==='hidden') blurWriting();};
+    window.addEventListener('pagehide',blurWriting);
+    document.addEventListener('visibilitychange',onHidden);
+    return ()=>{window.removeEventListener('pagehide',blurWriting);document.removeEventListener('visibilitychange',onHidden);};
+  },[]);
+  function changeView(next:'write'|'adjust') {
+    if(mode===next) return;
+    blurWriting();
+    activeWriting.current=null;setWordDelta(0);setWritingDirty(false);
+    setInspect(null);setResizeId(null);setDetailId(null);setHoveredBlockId(null);setGuideSec(null);
+    const url=new URL(location.href);
+    if(next==='write') url.searchParams.set('view','write'); else url.searchParams.delete('view');
+    window.history.replaceState(window.history.state,'',url);
+    setMode(next);
+  }
+  useEffect(()=>{
+    const capture=()=>{
+      const s=window.getSelection();
+      const node=s?.anchorNode;
+      if(!s?.isCollapsed || !node || !s.rangeCount) return;
+      const span=(node instanceof Element?node:node.parentElement)?.closest<HTMLElement>('[data-write-sentence],[data-sentence]');
+      if(!span) return;
+      const r=s.getRangeAt(0).cloneRange();r.selectNodeContents(span);r.setEnd(node,s.anchorOffset);
+      caret.current={id:span.dataset.writeSentence||span.dataset.sentence,offset:r.toString().length};
+    };
+    document.addEventListener('selectionchange',capture);
+    return ()=>document.removeEventListener('selectionchange',capture);
+  },[]);
+  React.useLayoutEffect(()=>{
+    if(!caret.current) return;
+    const {id,offset}=caret.current;
+    const attr=mode==='write'?'data-write-sentence':'data-sentence';
+    const el=document.querySelector<HTMLElement>('['+attr+'="'+CSS.escape(id)+'"]');
+    if(!el) return;
+    el.focus({preventScroll:true});
+    if(mode==='write') {
+      const walker=document.createTreeWalker(el,NodeFilter.SHOW_TEXT);
+      const range=document.createRange();range.selectNodeContents(el);range.collapse(false);
+      let pos=offset,node:Node|null;
+      while(node=walker.nextNode()){
+        if(pos<=node.textContent.length){range.setStart(node,pos);range.collapse(true);break;}
+        pos-=node.textContent.length;
+      }
+      const s=window.getSelection();s?.removeAllRanges();s?.addRange(range);
+    }
+  },[mode]);
+  async function copyCurrentText() {
+    blurWriting();
+    const saved=session.project(),D=(window as any).WordShiftDocument;
+    const paragraphs=saved.sections.map(s=>D.workingText(saved,s.id).trim()).filter(Boolean);
+    const text=paragraphs.join('\n\n');
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {
+      const previous=document.activeElement as HTMLElement;
+      const field=document.createElement('textarea');
+      field.value=text;field.className='sr-only';document.body.appendChild(field);
+      try {field.select();if(!document.execCommand('copy')) throw Error('Clipboard unavailable.');}
+      finally {field.remove();previous?.focus({preventScroll:true});}
+    }
+    return paragraphs.reduce((sum,t)=>sum+countWords(t),0);
+  }
+  function writer(section,id:string,text:string) {
+    return <WriteSentence id={id} text={text} marks={currentMarks(paperLayout[id],text)}
+      onActivate={()=>focusWriting(section.id,id,text)} onEdit={trackWriting} onCommit={finishWriting}/>;
+  }
   const access=(id:string,onShelf:boolean)=>({
     'aria-label':(onShelf?'Move idea · ':'Show sentence · ')+catalog[id].label,
     title:onShelf?'Choose a destination, or drag this idea':'Show sentence · right-click or Shift+F10 for placement',
@@ -1010,14 +1162,15 @@ export default function App({session}) {
 
   return (
     <div
-      className="min-h-screen bg-[#F8FAFC] text-slate-900 flex flex-col selection:bg-indigo-100"
-      style={{ fontFamily: "'Inter', -apple-system, BlinkMacSystemFont, sans-serif" }}
+      className="fusion-workspace min-h-screen flex flex-col" data-work-mode={mode}
     >
 
 
-      <ManuscriptToolbar title={session.title} words={totalActualWords} limit={visibleLimit} connection={connection}
+      <ManuscriptToolbar mode={mode} onMode={changeView} onCopy={copyCurrentText} title={session.title}
+        words={placement?paperSections.reduce((sum,sec)=>sum+sec.hydration.actualWords,0):totalVisualBarWords+(mode==='write'?wordDelta:0)}
+        previewing={!!livePreview||!!placement} limit={visibleLimit} connection={connection}
         generating={rewriteStatuses.filter(s=>s.state==='working').length}
-        dragging={!!dividerDrag||!!blockDrag} canUndo={history.length>0} openBudget={()=>setBudgetOpen(true)} undo={undo}
+        dragging={!!dividerDrag||!!blockDrag} canUndo={history.length>0||writingDirty} openBudget={()=>setBudgetOpen(true)} undo={undo}
         openTool={openTool} tried={completedGestures} loadStudy={handleResetDemo} loadGrant={loadGrantExample}/>
       {tool==='review'&&<ReviewChanges project={project} onApply={replaceProject} onClose={()=>setTool(null)}/>}
       {tool&&tool!=='review'&&<DocumentTools key={tool} tool={tool} project={project} onImport={replaceProject}
@@ -1030,32 +1183,18 @@ export default function App({session}) {
       }}/>}
 
 
-      <main className="max-w-6xl w-full mx-auto px-5 py-3.5 flex-1 flex flex-col gap-3.5">
+      <main className="fusion-desk w-full flex-1 flex flex-col">
         {session.notices?.length>0&&<p role="status" className="ms-notice">{session.notices.join(' ')}</p>}
         {storageError&&<p role="alert" className="ms-notice">Could not save this edit. {storageError}</p>}
+        {writeError&&<p role="alert" className="ms-notice">{writeError}</p>}
         <section
           ref={shelfZoneRef}
-          className={`rounded-2xl border-2 border-dashed transition-all duration-150 px-4 py-3 ${
-            blockDrag?.active && blockDrag.hoverTarget?.type === 'shelf'
-              ? 'border-indigo-500 bg-indigo-50/70 shadow-sm ring-2 ring-indigo-200'
-              : 'border-slate-300/90 bg-slate-100/75'
-          }`}
+          aria-label="Shelf" className="fusion-shelf"
+          data-drop-active={blockDrag?.active && blockDrag.hoverTarget?.type === 'shelf' || undefined}
         >
-          <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
-            <div className="flex items-center gap-2">
-              <Layers className="w-3.5 h-3.5 text-slate-500" />
-              <span className="text-[11px] font-bold uppercase tracking-wider text-slate-600">
-                Squeezed-Out &amp; Scratchpad Shelf
-              </span>
-              <span className="text-[11px] text-slate-500">
-                · Ideas outside manuscript (drag down into bar to include, or hover to inspect)
-              </span>
-            </div>
+          <h2 className="sr-only">Shelf</h2>
 
-
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2 min-h-[38px]">
+          <div className="fusion-shelf-items">
             <span ref={shelfSlotLandingRef} className="w-0 h-6" />
 
             {visibleShelf.map((id) => {
@@ -1073,7 +1212,7 @@ export default function App({session}) {
                   ref={(el) => {
                     blockDomRefs.current[id] = el;
                   }}
-                  data-idea={id} data-solid={!!blk.solid} {...access(id,true)}
+                  data-idea={id} data-solid={!!blk.solid} data-shelf-preview={sectionPreview?.removed.includes(id)||undefined} {...access(id,true)}
                   onPointerDown={(e) => startBlockPointerGesture(e, id, 'shelf', null)}
                   onMouseEnter={() => handleHoverBlock(id, true)}
                   onMouseLeave={() => handleHoverBlock(null, false)}
@@ -1093,7 +1232,7 @@ export default function App({session}) {
                   />
                   <span className="font-medium text-slate-800">{blk.label}</span>
                   <span className="text-[10.5px] font-semibold tabular-nums text-slate-400 bg-slate-100 px-1.5 py-0.2 rounded">
-                    ~{estWords}w
+                    {estWords}w
                   </span>
                   {origin && (
                     <span className="text-[10px] font-semibold text-amber-700 bg-amber-50 border border-amber-200 px-1.5 py-0.2 rounded">
@@ -1110,33 +1249,13 @@ export default function App({session}) {
               value={ghostInput}
               onChange={(e) => setGhostInput(e.target.value)}
               onKeyDown={handleGhostInputKeyDown}
-              aria-label="New idea" maxLength={450} placeholder="Type an idea and press Enter…"
+              aria-label="New idea" maxLength={450} placeholder="Add idea…"
               className="flex-1 min-w-[250px] max-w-[340px] bg-transparent hover:bg-white/60 focus:bg-white text-xs text-slate-800 placeholder:text-slate-400 placeholder:italic px-3 py-1.5 rounded-xl border border-dashed border-slate-300 focus:border-slate-600 focus:outline-none transition-colors"
             />
           </div>
         </section>
 
-        <section className="relative bg-white rounded-2xl border border-slate-200/95 px-4 pt-3.5 pb-4 shadow-xs">
-          <div className="flex flex-wrap items-center justify-between gap-3 mb-3">
-            <div className="flex items-center gap-2">
-              <span className="text-[11px] font-bold uppercase tracking-wider text-slate-600">
-                Solid-Fluid Stacked Bar
-              </span>
-              <span className="text-[11px] text-slate-400 hidden sm:inline">
-                · Drag headings to reorder sections · Drag dividers to resize · Drag cards to move ideas
-              </span>
-            </div>
-
-            {/* Tactile Visual Legend (Purely Informational, Non-Interactive) */}
-            <div className="flex items-center gap-3 text-[11px] text-slate-500">
-              <span className="inline-flex items-center gap-1.5">
-                <span className="w-3 h-3 rounded-full bg-white border border-dashed border-slate-400 inline-block shadow-2xs" />
-                <span>Soft Pebble (squeezable)</span>
-              </span>
-              <span className="inline-flex items-center gap-1.5">
-                <span className="w-3 h-3 rounded bg-slate-900 border-2 border-amber-400 inline-block shadow-2xs" />
-                <span className="font-medium text-slate-700">Solid Core (anchored)</span>
-              </span>
+        <section aria-label="Section lengths" className="fusion-instrument relative">
               {hydratedSections.some(sec=>segmentPixels(sec)<24)&&
                 <select aria-label="Find a narrow section" value="" data-section-inspect=""
                   className="px-2 py-1 rounded border border-slate-300 text-slate-700 bg-white"
@@ -1144,13 +1263,9 @@ export default function App({session}) {
                   <option value="" disabled>Find a narrow section…</option>
                   {hydratedSections.filter(sec=>segmentPixels(sec)<24).map(sec=><option key={sec.id} value={sec.id}>{sec.title}</option>)}
                 </select>}
-            </div>
-          </div>
-
-          <span className="budget-grip-hint">{limitPreview?'Drag the line · release to set the limit · Esc to cancel':'Word limit · click the flag to type or hold it to drag'}</span>
           <div className="instrument"><div data-budget-scale={scaleMaxWords} className="relative pb-1 select-none"
             style={{'--comparison-height':barFeedback.height+'px'} as React.CSSProperties}>
-            <div data-budget-marker="on-scale" style={{left:limitLeftPct+'%', '--flag-ink':isWithinLimit?'#08744e':'#c52a4c'} as React.CSSProperties}>
+            <div data-budget-marker="on-scale" style={{left:limitLeftPct+'%', '--flag-ink':isWithinLimit?'#bf241f':'#891911'} as React.CSSProperties}>
               <div style={{position:'absolute',width:0,height:'100%',top:0,
                 '--flag-shift':limitLeftPct<12?'0%':limitLeftPct>88?'-100%':'-50%'} as React.CSSProperties}>
                 <BudgetFlag value={visibleLimit} domain={scaleMaxWords} track={barTrackRef} onPreview={setLimitPreview}
@@ -1165,6 +1280,8 @@ export default function App({session}) {
               className="relative min-h-[126px] w-full rounded-xl bg-slate-100/90 border border-slate-300 flex items-stretch overflow-visible"
             >
               <BarResizeGuides guides={barFeedback.guides}/>
+              {sectionDrag && <span aria-hidden="true" data-section-slot=""
+                style={{left:sectionDrag.slotLeft,width:sectionDrag.slotWidth}}/>}
               {/* Over-Budget Warning Zone beyond 180w */}
               <div
                 className="absolute top-0 bottom-0 right-0 overbudget-hatch rounded-r-xl pointer-events-none flex items-end justify-end p-2"
@@ -1179,6 +1296,12 @@ export default function App({session}) {
                 const rewrite=rewriteStatuses.find(status=>status.sectionId===sec.id);
                 const widthPct=displaySpanWords/scaleMaxWords*100;
                 const tiny=segmentPixels(sec)<48;
+                let shift=0;
+                if(sectionDrag) {
+                  const {from,to,slotWidth}=sectionDrag;
+                  if(from<secIdx && secIdx<=to) shift=-slotWidth;
+                  if(to<=secIdx && secIdx<from) shift=slotWidth;
+                }
                 const headingProps={id:sec.id,title:(secIdx+1)+': '+sec.title,tiny,expanded:detailId===sec.id,
                   onOpen:(opener:HTMLButtonElement)=>detailId===sec.id?closeSectionDetail():openSectionDetail(sec.id,opener),
                   onStep:(delta:number)=>stepSection(sec.id,delta),onPreview:setSectionDrag,
@@ -1194,6 +1317,9 @@ export default function App({session}) {
                   blockDrag?.active &&
                   blockDrag.hoverTarget?.type === 'section' &&
                   blockDrag.hoverTarget.sectionId === sec.id;
+                const inserting=isDropHovered && !!placement;
+                const cards=placement && dropTarget?.type==='section'
+                  ? placement.sections.find(s=>s.id===sec.id)?.blockIds??[] : sec.blockIds;
                 const isHighDensity = compression<=.72;
                 const isElasticClamped = tensionSectionId === sec.id;
 
@@ -1209,12 +1335,12 @@ export default function App({session}) {
                   <div data-segment={sec.id} data-tiny={tiny} data-compact={segmentPixels(sec)<130} title={sec.title+' · '+hyd.actualWords+' words'}
                     data-rewrite-state={dividerDrag?.secId===sec.id?'preview':rewrite?.state}
                     data-order-source={sectionDrag?.id===sec.id || undefined}
-                    data-order-target={sectionDrag?.destination?.id===sec.id?sectionDrag.destination.side:undefined}
                     ref={(el) => {
                       sectionDomRefs.current[sec.id] = el;
                     }}
                     style={{
                       width: `${widthPct}%`,
+                      transform: shift ? `translateX(${shift}px)` : undefined,
                       background: theme.liquidBg,
                       borderColor: theme.borderColor,
                       transition: dividerDrag
@@ -1256,8 +1382,10 @@ export default function App({session}) {
                     </div>
 
                     {/* Buoyant Soft Pebbles & Heavy Solid Core Blocks Sitting Inside the Liquid */}
-                    <div className="segment-cards relative z-10 flex flex-wrap content-start gap-1.5 my-auto py-0.5">
-                      {sec.blockIds.map((blkId) => {
+                    <CardStack className="segment-cards relative z-10 flex flex-wrap content-start gap-1.5 my-auto py-0.5"
+                      layout={JSON.stringify([cards,inserting&&blockDrag.blockId])} opening={inserting && cards.length>sec.blockIds.length}>
+                      {cards.map((blkId) => {
+                        if(inserting && blkId===blockDrag.blockId)return slotCard(blkId);
                         const blk = catalog[blkId];
                         if (!blk) return null;
                         const sentenceWords = countWords(hyd.sentencesById[blkId]);
@@ -1307,30 +1435,19 @@ export default function App({session}) {
                           </div>
                         );
                       })}
-                    </div>
-
-                    {/* Section Liquid / Tension Footer Micro-Meter */}
-                  <div className="footnote relative z-10 mt-1.5 flex items-center justify-between text-[10px] pointer-events-none">
-                      {isHighDensity ? (
-                        <span className="font-semibold text-amber-900 bg-amber-100/90 px-1.5 py-0.2 rounded">
-                        High syntactic density · {Math.round(compression*100)}%
-                        </span>
-                      ) : (
-                        <span className="text-slate-600/90 font-medium">
-                        {hyd.liquidWords>0?'Saved versions: up to −'+hyd.liquidWords+'w':densityLabel(displaySpanWords,bounds.sourceWords)}
-                        </span>
-                      )}
-                      {hyd.solidFloorWords > 0 && (
-                        <span className="text-slate-700 font-semibold tabular-nums">
-                          Core: {hyd.solidFloorWords}w
-                        </span>
-                      )}
+                    </CardStack>
+                    <div className="footnote section-capacity" aria-label="Section capacity">
+                      <span data-dense={isHighDensity || undefined}>{isHighDensity
+                        ? 'High syntactic density · '+Math.round(compression*100)+'%'
+                        : hyd.liquidWords>0?'Saved versions: up to −'+hyd.liquidWords+'w':densityLabel(displaySpanWords,bounds.sourceWords)}</span>
+                      {hyd.solidFloorWords>0 && <span>Core: {hyd.solidFloorWords}w</span>}
                     </div>
 
                     {/* WIDE GRIPPABLE VERTICAL RESIZE HANDLE (`||`) */}
                     <div
                     onPointerDown={(e) => startDividerDrag(e, sec)}
                     onKeyDown={e=>step(e,sec)} role="slider" tabIndex={0} aria-label={sec.title+' length'}
+                    aria-describedby={dividerDrag?.secId===sec.id?'drag-bubble-'+sec.id:undefined}
                     aria-valuemin={bounds.min} aria-valuemax={bounds.max} aria-valuenow={displaySpanWords} aria-disabled={bounds.min===bounds.max}
                     onMouseEnter={()=>{if(!dividerDrag&&!blockDrag){setGuideSec(sec.id);setPhysicsWhisper(null)}}} onMouseLeave={()=>setGuideSec(null)}
                     onFocus={()=>{setGuideSec(sec.id);setPhysicsWhisper(null)}} onBlur={()=>setGuideSec(null)}
@@ -1362,19 +1479,15 @@ export default function App({session}) {
             </div>
 
             {/* Crisp Ruler Scale Ticks */}
-            <div className="relative h-4 mt-1.5 text-[10px] text-slate-400 font-medium tabular-nums pointer-events-none">
-              {rulerTicks
-                .map((tick) => (
-                  <span
-                    key={tick}
-                    style={{ left: (100*tick/scaleMaxWords)+'%', transform:tick===0?'none':tick>scaleMaxWords*.94?'translateX(-100%)':'translateX(-50%)' }}
-                    className={`absolute ${
-                      tick === wordLimit ? 'font-extrabold text-slate-800' : ''
-                    }`}
-                  >
-                    {Intl.NumberFormat("en", {notation:tick>=10000?"compact":"standard",maximumFractionDigits:1}).format(tick)}w
+            <div className="fusion-ruler" aria-label="Scale in words">
+              {minorTicks.map(tick => <i key={tick} aria-hidden="true" data-minor-tick="" style={{left:(100*tick/scaleMaxWords)+'%'}}/>)}
+              {rulerTicks.map(tick => (
+                <span key={tick} data-ruler-tick={tick} style={{left:(100*tick/scaleMaxWords)+'%'}}>
+                  <span className={tick===0?'first':tick>scaleMaxWords*.96?'last':undefined}>
+                    {Intl.NumberFormat("en",{notation:tick>=10000?"compact":"standard",maximumFractionDigits:1}).format(tick)}
                   </span>
-                ))}
+                </span>
+              ))}
             </div>
           {sectionDetails&&(()=>{
               const sec=sectionDetails;
@@ -1392,21 +1505,27 @@ export default function App({session}) {
                 {blockDrag?.active&&<span data-detail-gap="" title={'Insert before '+sec.title}>＋</span>}
                 <div className="detail-heading"><strong>{index+1}. {sec.title} · {target??sec.hydration.actualWords}w{target!==null?' target':''}</strong>
                   <button type="button" onClick={closeSectionDetail} aria-label="Close section details">×</button></div>
+                <span className="detail-density">{densityLabel(target??sec.hydration.actualWords,bounds.sourceWords)}
+                  {sec.hydration.liquidWords>0 && ' · Saved wording can free '+sec.hydration.liquidWords+'w'}
+                  {sec.hydration.solidFloorWords>0 && ' · Solid core '+sec.hydration.solidFloorWords+'w'}</span>
                 <div className="section-moves">
                   <button type="button" disabled={index===0} aria-label={'Move '+sec.title+' earlier'}
                     onClick={()=>stepSection(sec.id,-1)}>← Earlier</button>
                   <button type="button" disabled={index===hydratedSections.length-1} aria-label={'Move '+sec.title+' later'}
                     onClick={()=>stepSection(sec.id,1)}>Later →</button>
                 </div>
-                {segmentPixels(sec)<48&&<>{sec.blockIds.map(id=><div key={id} className="detail-card">
+                {segmentPixels(sec)<48&&<><CardStack className="detail-card-list" opening={false}
+                  layout={JSON.stringify([paperSections.find(s=>s.id===sec.id)?.blockIds,dropTarget?.sectionId===sec.id&&blockDrag?.blockId])}>
+                  {(placement ? paperSections.find(s=>s.id===sec.id)?.blockIds??[] : sec.blockIds).map(id=>
+                    placement && dropTarget?.sectionId===sec.id && id===blockDrag.blockId ? slotCard(id) : <div key={id} className="detail-card">
                   {coreControl(id,!!sec.locked)}
                   <button type="button" data-slim-idea={id} data-protected={!!catalog[id].solid}
                     {...access(id,false)} onPointerDown={e=>startBlockPointerGesture(e,id,'bar',sec.id)}
                     onMouseEnter={()=>handleHoverBlock(id,false)} onMouseLeave={()=>handleHoverBlock(null,false)}>
                     {catalog[id].label} · {countWords(sec.hydration.sentencesById[id])}w</button>
-                </div>)}
-                <span className="detail-density">{densityLabel(target??sec.hydration.actualWords,bounds.sourceWords)}</span>
+                </div>)}</CardStack>
                 <span className="slim-grip" data-slim-grip="" tabIndex={0} role="slider" aria-label={sec.title+' detail length'}
+                  aria-describedby={dividerDrag?.secId===sec.id?'drag-bubble-'+sec.id:undefined}
                   aria-valuemin={bounds.min} aria-valuemax={bounds.max} aria-valuenow={target??sec.hydration.actualWords} aria-disabled={bounds.min===bounds.max}
                   onPointerDown={e=>startDividerDrag(e,sec)} onKeyDown={e=>step(e,sec)}
                   title={'Drag to resize '+sec.title+' · ← → to fine-tune'}>↔ Resize</span></>}
@@ -1421,28 +1540,18 @@ export default function App({session}) {
           </div>
         </section>
 
-        <section className="bg-white rounded-2xl border border-slate-200/95 px-6 py-5 shadow-xs">
-          <div className="flex flex-wrap items-center justify-between gap-2 pb-3 mb-4 border-b border-slate-100">
-            <div className="flex items-center gap-2.5">
-              <span className="text-[11px] font-bold uppercase tracking-wider text-slate-600">
-                {session.title}
-              </span>
-              <span className="text-[11px] text-slate-400">
-              · Select words to protect them. Drag ↔ sideways to resize a sentence or up to anchor its idea.
-              </span>
-            </div>
-            <div className="flex items-center gap-3 text-xs font-semibold tabular-nums text-slate-500">
+        <section className="fusion-paper">
+          <header className="fusion-paper-header">
+              <h1>{session.title.replace(/ \(fictional abstract\)$/, '')}</h1>
               {pendingChanges.length>0&&<button className="review-trigger" type="button" onClick={()=>openTool('review')}>
                 Review changes · {pendingChanges.length}</button>}
-              <span>{hydratedSections.length} sections · {totalActualWords} words</span>
-            </div>
-          </div>
+          </header>
 
           <span className="sr-only" role="status">{protectionNotice}</span>
-          <ManuscriptSelection base={current} onSave={(draft,message)=>{remember(current);if(applyDraft(draft))setProtectionNotice(message)}} onResize={openSentenceResize}/>
+          {mode==='adjust'&&<ManuscriptSelection base={current} onSave={(draft,message)=>{remember(current);if(applyDraft(draft))setProtectionNotice(message)}} onResize={openSentenceResize}/>}
           {/* Clean Scholarly Abstract Divided Softly by Section */}
-          <div className="space-y-4">
-            {hydratedSections.map((sec, secIdx) => {
+          <div className="fusion-prose-list">
+            {paperSections.map((sec, secIdx) => {
               const theme = SECTION_THEMES[sec.themeKey] || SECTION_THEMES.impact;
               const hyd = sec.hydration;
 
@@ -1450,7 +1559,8 @@ export default function App({session}) {
               const showSectionGhostHere =
                 hoveredOrigin?.sectionId === sec.id;
               const previewing=livePreview && (livePreview.scope==='section'?livePreview.id===sec.id:sec.blockIds.includes(livePreview.id));
-              const status=previewing?null:rewriteStatuses.find(row=>row.sectionId===sec.id);
+              const movingHere=!!placement && sec.blockIds.includes(blockDrag.blockId);
+              const status=previewing || movingHere ? null:rewriteStatuses.find(row=>row.sectionId===sec.id);
 
               return (
                 <div
@@ -1458,24 +1568,29 @@ export default function App({session}) {
                   data-manuscript-section={sec.id}
                   className={`pl-3.5 border-l-3 ${theme.marginRule} transition-colors`}
                 >
-                  <div className="flex items-center gap-2 mb-1 select-none">
-                    <span className={`text-[11px] font-bold uppercase tracking-wide ${theme.headerText}`}>
-                      {secIdx + 1}. {sec.title}
-                    </span>
+                  <div className="flex items-center gap-2 mb-1 select-none" data-heading-align={paperLayout['heading-'+sec.id]?.align}>
+                    <h2 className="fusion-prose-title"><HighlightedWording text={sec.title} phrases={[]} marks={currentMarks(paperLayout['heading-'+sec.id],sec.title)}/></h2>
                     <span className="text-[10.5px] text-slate-400 tabular-nums" data-prose-feedback={previewing?'preview':undefined} data-for-section={sec.id}>
-                      {previewing?'Preview · target '+livePreview.targetWords+'w'+(livePreview.scope==='sentence'?' in sentence':''):
+                      {movingHere?'Insertion preview · '+hyd.actualWords+'w':previewing?'Preview · target '+livePreview.targetWords+'w'+(livePreview.scope==='sentence'?' in sentence':''):
                         hyd.actualWords+'w · '+densityLabel(hyd.actualWords,liveSectionBounds(sec,visibleCatalog).sourceWords)}
                     </span>
                   </div>
 
                   <div
-                    className="text-[15px] leading-[1.75] text-slate-800"
-                    style={{ fontFamily: "Georgia, 'Times New Roman', serif" }}
+                    className="fusion-prose"
                   >
-                    {sec.blockIds.map((blkId) => {
+                    {mode==='write'&&!sec.blockIds.length&&!sec.locked&&writer(sec,'empty-'+sec.id,'')}
+                    {paperParagraphs(sec.blockIds,paperLayout).map(paragraph => <div key={paragraph.ids[0]} className="paper-paragraph" data-paper-align={paragraph.align}>
+                    {paragraph.ids.map((blkId) => {
                       const blk = catalog[blkId];
                       if (!blk) return null;
                       const sentence = hyd.sentencesById[blkId];
+                      if(movingHere && blkId===blockDrag.blockId) return <React.Fragment key={blkId}><mark data-sentence={blkId} data-insert-preview="">
+                        <HighlightedWording text={sentence} phrases={preservation(blk).phrases} marks={currentMarks(paperLayout[blkId],sentence)}/>
+                      </mark>{' '}</React.Fragment>;
+                      if(mode==='write') return <React.Fragment key={blkId}>{sec.locked||preservation(blk).exact
+                        ? <span title={sec.locked?'Locked section':'Locked sentence'}>{sentence}</span>
+                        : writer(sec,blkId,sentence)}{' '}</React.Fragment>;
                       const hint=sentenceHints.get(blkId);
                       const pendingWords=status?.state==='working'?status.pendingWords?.[blkId]:undefined;
                       const changed=status?.state==='done'?status.lines.find(row=>row.id===blkId&&row.after===sentence&&row.before!==sentence):undefined;
@@ -1505,7 +1620,7 @@ export default function App({session}) {
 
                           onMouseEnter={() => handleHoverBlock(blkId, false)}
                           onMouseLeave={() => handleHoverBlock(null, false)}
-                          title="Select wording for actions · Shift + F10 for sentence actions"
+                          title="Select words to protect them · Shift + F10 for sentence actions"
                           className={`inline rounded px-1 py-0.5 mr-1 transition-colors duration-150 ${
                             isHovered
                               ? `${theme.manuscriptHighlight} underline decoration-2 underline-offset-4 shadow-2xs`
@@ -1514,7 +1629,7 @@ export default function App({session}) {
                               : ''
                           } ${isDimmed ? 'opacity-45' : ''}`}
                         >
-                          <HighlightedWording text={sentence} phrases={preservation(blk).phrases} previousText={hint?.before??changed?.before} committed={!!changed}/>
+                          <HighlightedWording text={sentence} phrases={preservation(blk).phrases} previousText={hint?.before??changed?.before} committed={!!changed} marks={currentMarks(paperLayout[blkId],sentence)}/>
                         </span>{pendingWords!==undefined
                           ? <SentenceLengthHint pending delta={pendingWords===null?0:pendingWords-countWords(sentence)}/>
                           : hint?.delta&&<SentenceLengthHint delta={hint.delta}/>}<button type="button" className="sentence-handle" data-sentence-handle={blkId} disabled={!!sec.locked}
@@ -1534,7 +1649,7 @@ export default function App({session}) {
                         {resizeId===blkId&&sentenceControls(sec)}
                         </React.Fragment>
                       );
-                    })}
+                    })}</div>)}
 
                     {/* Translucent Ghost Callout when hovering a Shelf block squeezed out of this section */}
                     {showSectionGhostHere && (
@@ -1572,7 +1687,7 @@ export default function App({session}) {
         </section>
       </main>
 
-      {inspect && catalog[inspect.id] && <CardMoveMenu block={catalog[inspect.id]} opener={inspect.opener} sections={sections}
+      {inspect && catalog[inspect.id] && <CardMoveMenu block={catalog[inspect.id]} catalog={catalog} opener={inspect.opener} sections={sections}
         close={()=>setInspect(null)} move={(target,owner)=>{
           const base=latestStateRef.current;
           const plan=dropPlan(base,{blockId:inspect.id,fromSectionId:owner?.id,originZone:owner?'bar':'shelf'},target,0,'sec-'+secIdCounterRef.current);
@@ -1601,11 +1716,7 @@ export default function App({session}) {
         >
           {draggedBlockObj.solid&&<span className="w-2 h-2 rotate-45 bg-amber-300 inline-block" />}
           <span>{draggedBlockObj.label}</span>
-          {blockDrag.originZone === 'manuscript' &&
-            blockDrag.startY - blockDrag.curY >= 24 &&
-            (!blockDrag.hoverTarget ||
-              (blockDrag.hoverTarget.type === 'section' &&
-                blockDrag.hoverTarget.sectionId === blockDrag.fromSectionId)) && (
+          {preview?.anchor && (
               <span className="inline-flex items-center gap-0.5 px-1.5 py-0.2 rounded bg-amber-400 text-slate-950 text-[10px] font-extrabold">
                 <ArrowUp className="w-3 h-3 stroke-[3]" /> Release to Solidify!
               </span>

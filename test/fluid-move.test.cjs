@@ -2,7 +2,8 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const D = require('../web/document.js');
 globalThis.WordShiftDocument = D;
-const {computeSectionHydration, dropPlan, shelfOrigin, shelfWording, squeeze} = require('../web/fluid/model.ts');
+const {allowedWordings, computeSectionHydration, createInitialCatalog, dropPlan, editManuscriptSentence,
+  shelfOrigin, shelfWording, squeeze} = require('../web/fluid/model.ts');
 
 function block(id, texts, attributes = {}) {
   return {id, label:id, sourceText:texts[0], tiers:texts, priority:25, solid:false, ...attributes};
@@ -36,6 +37,50 @@ function manuscript() {
     sections:[section('sec-1', {left:'Keep this.', screen:full}), section('sec-2', {right:'Stay here.'})]
   };
 }
+
+test('the default study example keeps its original cards and only the extended example adds saved wordings', () => {
+  const original=createInitialCatalog(), extended=createInitialCatalog(true);
+  assert.equal(original.context.label,'Name-based room listings');
+  assert.equal(extended.context.label,'Room listings');
+  assert.deepEqual(Object.keys(original),Object.keys(extended));
+  for (const [id,card] of Object.entries(original)) {
+    assert.equal(card.priority,25);
+    assert.deepEqual(allowedWordings(card,card.lastSectionKey,0).map(w=>w.text),[card.sourceText]);
+    assert.equal(extended[id].priority,id==='screen'?20:25);
+    assert.equal(extended[id].sourceText,card.sourceText);
+    assert.ok(allowedWordings(extended[id],card.lastSectionKey,0).length>1);
+  }
+});
+
+test('writing cannot replace a locked sentence or silently certify unconfirmed meaning', () => {
+  const base=manuscript(), owner=base.sections[0], card=base.catalog.screen;
+  card.protection={exact:full};
+  assert.throws(()=>editManuscriptSentence(base,owner,'screen','Changed sentence.',1),/locked sentence/i);
+  const known='Readers compare seat counts on a small screen.';
+  card.extraWordings=[short,known];
+  card.authorFacts=[{id:'seats',label:'Readers compare seat counts.',tiers:[],authoredText:full}];
+  card.extraFacts={[known]:['seats']};
+  card.protection={facts:['seats'],reference:full,referenceFacts:['seats']};
+  for (const text of [short,'All rooms have the same number of seats.']) {
+    assert.throws(()=>editManuscriptSentence(base,owner,'screen',text,1),/protected meaning/i);
+  }
+  const edited=editManuscriptSentence(base,owner,'screen',known,1);
+  assert.equal(lines(edited,owner.id).screen,known);
+  assert.deepEqual(allowedWordings(edited.catalog.screen,owner.themeKey,1).map(w=>w.facts),[['seats']]);
+  assert.equal(lines(base,owner.id).screen,full);
+});
+
+test('writing can change other words while preserving an exact phrase and a placement anchor', () => {
+  const base=manuscript(), owner=base.sections[0];
+  Object.assign(base.catalog.screen,{solid:true,protection:{phrases:['seat counts']}});
+  const allowed='Readers compare seat counts on their phones.';
+  assert.throws(()=>editManuscriptSentence(base,owner,'screen',short,1),/protected wording/i);
+  assert.throws(()=>editManuscriptSentence(base,owner,'screen','',1),/protection|anchor/i);
+  const edited=editManuscriptSentence(base,owner,'screen',allowed,1);
+  assert.deepEqual(lines(edited,owner.id),{left:'Keep this.',screen:allowed});
+  assert.equal(edited.catalog.screen.solid,true);
+  assert.deepEqual(edited.catalog.screen.protection.phrases,['seat counts']);
+});
 
 test('dragging a sentence to an intermediate new section preserves its 21 words and both neighbours', () => {
   const base = manuscript();

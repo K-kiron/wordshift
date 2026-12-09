@@ -18,6 +18,7 @@
 .form-page { max-width: 1050px; margin: auto; padding: clamp(30px,7vh,77px) clamp(17px,3.5vw,43px) 55px; }
 .form-page h1 { font: 500 clamp(33px,4.5vw,54px)/1.1 Georgia, serif; letter-spacing: -.045em; }
 .form-intro { margin: 13px 0 29px; color: #55627a; }
+.form-paper-link { color: #40578c; text-decoration: underline; text-underline-offset: 3px; }
 .form-paper { border: 1px solid #d7dfeb; background: white; border-radius: 14px; box-shadow: 0 8px 30px -22px #253958; }
 .form-paper > header { padding: 18px 25px; border-bottom: 1px solid #e4e8ef; color: #3f537d; }
 .form-paper h2 { font-size: 17px; font-weight: 650; color: #17233b; }

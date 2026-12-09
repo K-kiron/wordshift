@@ -55,6 +55,31 @@ test('protected comparison retains the explicit simulated setting even if a revi
   assert.equal(accepted.verifiedMeanings, 1);
 });
 
+test('protecting frequent action retains its qualifier on that action and permits paraphrases', async () => {
+  const text = 'Campus libraries often list study rooms by name, even when students care more about finding a room near their next class.';
+  const meaning = 'Campus libraries often list study rooms';
+  const proposeLine = (candidate, protectedMeaning = meaning) => propose({
+    scope: 'sentence', targetWords: candidate.split(/\s+/).length,
+    sentences: [{ id: 'background', text, meaning: [protectedMeaning] }]
+  }, (_, data) => data.checks ? {
+    checks: [{ index: 0, entailed: true }], wordings: [{ id: 'background', valid: true }]
+  } : proposal('background', candidate));
+
+  const dropped = 'Campus libraries list study rooms by name, though students may prioritize rooms near their next class.';
+  await assert.rejects(proposeLine(dropped), /frequency/);
+  await assert.rejects(proposeLine('Campus libraries list study rooms by name, though students frequently prefer nearby rooms.'), /frequency/);
+  await assert.rejects(proposeLine('Campus libraries rarely list study rooms by name.'), /frequency/);
+  for (const candidate of [
+    'Campus libraries commonly list study rooms by name.',
+    'Listing rooms by name is common practice in campus libraries.',
+    'In many cases campus libraries organize their study-room listings by name.',
+    'Name-based room listings are a frequent feature of campus library catalogs.'
+  ]) {
+    assert.equal((await proposeLine(candidate)).sentences[0].text, candidate);
+  }
+  assert.equal((await proposeLine(dropped, 'Students may prefer a room near their next class')).sentences[0].text, dropped);
+});
+
 test('expansion can restore an identified source wording but cannot turn a required task into a study result', async () => {
   const source = 'In each task, the student had to find a room with four seats near a specified classroom, then explain the choice aloud.';
   const input = { scope: 'sentence', targetWords: 23, sentences: [{ id: 'method', text: 'Find a room with four seats.', source, phrases: [{ text: 'four seats', count: 1 }] }] };

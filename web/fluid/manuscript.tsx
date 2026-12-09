@@ -9,8 +9,12 @@ import {
   Sparkles,
   Layers
 } from 'lucide-react';
-import { DEFAULT_WORD_LIMIT, SCALE_MAX_BASE, SECTION_THEMES, ContentBlock, createInitialCatalog, createInitialSections, INITIAL_SHELF_IDS, buildCustomBlock, countWords, studySources, factOptions, allowedWordings, preservation, hasRequirements, phraseRetained, isProtected, Wording, shelfWording, computeSectionHydration, pickNextSectionSpec, cues, total, soft, deltaLabel, omitted, restorableIdeas, squeeze, densityLabel, dropPlan, sentencePatch, lengthChoices, liveSentenceBounds, liveSectionBounds } from './model';
+import { DEFAULT_WORD_LIMIT, SCALE_MAX_BASE, SECTION_THEMES, ContentBlock, createInitialCatalog, createInitialSections, INITIAL_SHELF_IDS, buildCustomBlock, countWords, studySources, factOptions, allowedWordings, preservation, hasRequirements, phraseRetained, isProtected, Wording, shelfWording, computeSectionHydration, pickNextSectionSpec, cues, total, soft, deltaLabel, omitted, restorableIdeas, squeeze, densityLabel, dropPlan, sentencePatch, lengthChoices, liveSentenceBounds, liveSectionBounds, nearestWording } from './model';
 import { WordingEditor, BudgetFlag, BudgetEditor, PreservationEditor, HighlightedWording, SentenceProtections, ManuscriptSelection } from './editors';
+
+import { DocumentTools } from './document-tools';
+import { ReviewChanges } from './review-tools';
+import { SentenceWordings } from './sentence-length';
 
 export function openManuscript() {
   const catalog=createInitialCatalog();
@@ -27,6 +31,13 @@ export default function App({session}) {
     window.addEventListener('pageshow',resume);return ()=>window.removeEventListener('pageshow',resume);
   },[session]);
   const [budgetOpen,setBudgetOpen]=useState(false);
+  const [tool,setTool]=useState<'import'|'export'|'connection'|'review'|null>(null);
+
+  const documentMenu=useRef<HTMLDetailsElement>(null);
+  function openTool(next:NonNullable<typeof tool>){
+    if(documentMenu.current)documentMenu.current.open=false;
+    setInspect(null);setTool(next);
+  }
   const [limitPreview,setLimitPreview]=useState<{value:number,domain:number}|null>(null);
   const visibleLimit=limitPreview?.value??wordLimit;
   const [expandBlock,setExpandBlock]=useState(null);
@@ -110,20 +121,23 @@ export default function App({session}) {
   const [guideSec,setGuideSec]=useState(null);
   const activeBase=useRef(null);
   const pendingLuna=useRef<AbortController|null>(null);
-  const [livePreview,setLivePreview]=useState<{id:string,targetWords:number,scope:'sentence'|'section'}|null>(null);
+  const [livePreview,setLivePreview]=useState<{id:string,targetWords:number,scope:'sentence'|'section',wording?:string}|null>(null);
   const [lunaStatus,setLunaStatus]=useState<{state:'idle'|'working'|'done'|'error',message:string}>({state:'idle',message:''});
   type RewriteLine={id:string,label:string,before:string,after:string,meanings:string[],phrases:string[],locked:boolean,restored:boolean};
   const [lastRewrite,setLastRewrite]=useState<RewriteLine[]>([]);
   const service=useRef({token:'',model:''});
   const [connection,setConnection]=useState('Checking model…');
+  const updateConnection=useCallback((settings,token:string)=>{
+    service.current={token,model:settings.configured?settings.model:''};
+    setConnection(settings.configured?settings.model+' · ready':'Connect a model');
+  },[]);
   useEffect(()=>{
     const probe=new AbortController();
     fetch('/api/session',{signal:probe.signal}).then(async res=>{
       if(!res.ok)throw Error();
       const data=await res.json();
       if(!probe.signal.aborted){
-        service.current={token:data.csrfToken,model:data.connection.model||''};
-        setConnection(data.connection.configured?data.connection.model+' · ready':'Connect a model');
+        updateConnection(data.connection,data.csrfToken);
       }
     }).catch(()=>{if(!probe.signal.aborted)setConnection('Model connection unavailable')});
     return ()=>{probe.abort();pendingLuna.current?.abort()};
@@ -136,6 +150,27 @@ export default function App({session}) {
     return true;
   },[]);
   const previousEdit=useRef(null);
+  const displayDraft=useCallback(next=>{
+    setSections(next.sections);setShelfIds(next.shelfIds);setCatalog(next.catalog);setWordLimit(next.wordLimit);
+    latestStateRef.current=next;
+  },[]);
+  const project=useMemo(()=>session.project(),[session,sections,shelfIds,catalog,wordLimit]);
+  const pendingChanges=useMemo(()=>project.draft?(window as any).WordShiftDocument.pending(project):[],[project]);
+  function replaceProject(next){
+    const draft=session.replaceProject(next);
+    recordReplacement(draft,project);
+  }
+  function recordReplacement(draft,previous){
+    const before={draft:latestStateRef.current,project:previous};
+    cancelLuna();setSectionPreview(null);setLivePreview(null);setLastRewrite([]);setLunaStatus({state:'idle',message:''});
+    setStorageError('');setInspect(null);setResizeId(null);setExpandBlock(null);setGuideSec(null);
+    setHistory(h=>[...h.slice(-39),before]);previousEdit.current=null;
+    const maxSection=Math.max(0,...session.project().sections.map(s=>Number(/^section-(\d+)$/.exec(s.id)?.[1])||0));
+    secIdCounterRef.current=Math.max(secIdCounterRef.current,1+maxSection);
+    const maxCustom=Math.max(0,...Object.keys(draft.catalog).map(id=>Number(/^custom-(\d+)$/.exec(id)?.[1])||0));
+    customCounterRef.current=Math.max(customCounterRef.current,1+maxCustom);
+    displayDraft(draft);
+  }
   const applyDraft=useCallback(d=>{
     setSectionPreview(null);
     if(!cancelLuna())setLunaStatus({state:'idle',message:''});
@@ -148,10 +183,9 @@ export default function App({session}) {
     }
     setStorageError('');
     if(before)setHistory(h=>[...h.slice(-39),before]);
-    setSections(next.sections);setShelfIds(next.shelfIds);setCatalog(next.catalog);setWordLimit(next.wordLimit);
-    latestStateRef.current=next;
+    displayDraft(next);
     return true;
-  },[session,cancelLuna]);
+  },[session,cancelLuna,displayDraft]);
   const remember=useCallback((draft,project?)=>{
     cancelLuna();
     previousEdit.current={draft,project};
@@ -161,7 +195,7 @@ export default function App({session}) {
     const scope=focusId?'sentence':'section';
     const ids=focusId?[focusId]:owner.blockIds;
     if(!ids.length || owner.locked)return;
-    if(ids.length>200 || targetWords>2000){setSectionPreview(null);setLunaStatus({state:'error',message:'For this section, use Generate to targets in Review & exchange. A direct rewrite supports up to 200 sentences and 2,000 target words.'});return}
+    if(ids.length>200 || targetWords>2000){setSectionPreview(null);setLunaStatus({state:'error',message:'Resize a smaller selection. A single model request supports up to 200 sentences and 2,000 target words.'});return}
     const labels=focusId?'Sentence':owner.title;
     const previous=computeSectionHydration(owner,working.catalog).sentencesById;
     const sentences=ids.map(id=>{
@@ -253,8 +287,10 @@ export default function App({session}) {
     if(activeBase.current || blockDrag){cancel();return;}
     if(!history.length)return;
     const prev=history[history.length-1];
-    if(prev.project){try{session.replaceProject(prev.project)}catch(e){setStorageError(String(e));return}}
-    if(!restore(prev.draft))return;
+    if(prev.project){
+      try{displayDraft(session.replaceProject(prev.project));setStorageError('');setLunaStatus({state:'idle',message:''});setLastRewrite([]);setInspect(null);setResizeId(null);}
+      catch(e){setStorageError(String(e));return}
+    }else if(!restore(prev.draft))return;
     setHistory(h=>h.slice(0,-1));showWhisper('Undone · '+total(prev.draft)+' words','indigo');
   };
   useEffect(()=>{
@@ -305,7 +341,7 @@ export default function App({session}) {
     cancelLuna();
     const words=countWords(text);
     sentenceGesture.current={id,kind,base,owner,bounds,startX:event.clientX,startY:event.clientY,
-      axis:kind==='range'?'horizontal':null,anchorReady:false,words,targetWords:words,pointer:event.pointerId};
+      axis:kind==='range'?'horizontal':null,anchorReady:false,originalText:text,words,targetWords:words,pointer:event.pointerId};
     event.currentTarget.setPointerCapture(event.pointerId);
   }
   function previewSentenceLength(id,requested){
@@ -317,7 +353,10 @@ export default function App({session}) {
     const targetWords=Math.min(bounds.max,Math.max(bounds.min,Math.round(requested)));
     if(gesture){
       gesture.targetWords=targetWords;
-      setLivePreview({id,targetWords,scope:'sentence'});
+      const currentText=computeSectionHydration(owner,base.catalog).sentencesById[id];
+      const options=allowedWordings(base.catalog[id],owner.themeKey,owner.blockIds.indexOf(id));
+      const wording=nearestWording(options,currentText,targetWords)?.text;
+      setLivePreview({id,targetWords,scope:'sentence',wording});
     }else{
       void rewriteLive(base,owner,id,targetWords);
     }
@@ -363,13 +402,10 @@ export default function App({session}) {
   },[endSentenceGesture,resizeId]);
   function sentenceControls(sec){
     if(!resizeId||sec.locked||!sec.blockIds.includes(resizeId))return null;
-    const id=resizeId,block=catalog[id],text=sec.hydration.sentencesById[id];
+    const id=resizeId,block=catalog[id],text=sentenceGesture.current?.id===id?sentenceGesture.current.originalText:sec.hydration.sentencesById[id];
     const n=countWords(text),p=preservation(block),{min,max}=liveSentenceBounds(block,text);
     const target=livePreview?.id===id?livePreview.targetWords:n;
     const index=sec.blockIds.indexOf(id);
-    const local=allowedWordings(block,sec.themeKey,index);
-    const all=new Set([...allowedWordings({...block,protection:undefined},sec.themeKey,index),...local].map(v=>v.text));
-    const permitted=new Set(local.map(v=>v.text));
     const labels=p.facts.map(f=>factOptions(block).find(item=>item.id===f)?.label||f);
     return <div id={'sentence-length-'+id} className="sentence-controls" role="group" aria-label="Adjust one sentence">
       <div className="sentence-heading"><strong>Sentence length</strong><span>{block.label}</span>
@@ -393,12 +429,8 @@ export default function App({session}) {
         <button aria-label="Lengthen by three words" disabled={!!p.exact||target>=max} onClick={()=>previewSentenceLength(id,Math.min(max,target+3))}>+</button>
       </div>
       {(labels.length>0||p.phrases.length>0)&&<ul className="live-protection-list">{labels.map(label=><li key={'m'+label}><strong>Meaning</strong> · {label}</li>)}{p.phrases.map(phrase=><li key={'p'+phrase}><strong>Exact words</strong> · “{phrase}”</li>)}</ul>}
-      {all.size>1&&<details className="wording-list"><summary>Available wordings · {permitted.size} of {all.size}</summary>
-        <ul>{[...all].sort((a,b)=>countWords(a)-countWords(b)).map(t=><li key={t} data-allowed={permitted.has(t)}>
-          <strong>{countWords(t)}w</strong><div><small>{t===text?'Current':permitted.has(t)?'Available':'Excluded by protection'}</small>
-          <p>{t}</p>{permitted.has(t)&&t!==text&&<button onClick={()=>{remember(current);applyDraft(sentencePatch(current,sec,id,block,t))}}>Use wording</button>}</div>
-        </li>)}</ul>
-      </details>}
+      <SentenceWordings block={block} themeKey={sec.themeKey} index={index} text={text} target={target}
+        previewing={livePreview?.id===id} onUse={wording=>{remember(current);applyDraft(sentencePatch(current,sec,id,block,wording))}}/>
       {block.sourceText&&<details className="wording-list"><summary>Compare with imported sentence</summary>
         <p><strong>Imported · {countWords(block.sourceText)}w</strong><br/>{block.sourceText}</p>
         <p><strong>Current · {n}w</strong><br/><HighlightedWording text={text} phrases={p.phrases}/></p>
@@ -448,7 +480,14 @@ export default function App({session}) {
     }, 580);
   }, []);
 
-  const visibleSections=sectionPreview?.draft.sections||sections;
+  const sentencePreview=useMemo(()=>{
+    if(livePreview?.scope!=='sentence'||!livePreview.wording)return null;
+    const {id,wording}=livePreview,base=latestStateRef.current;
+    const owner=base.sections.find(section=>section.blockIds.includes(id));
+    if(!owner||computeSectionHydration(owner,base.catalog).sentencesById[id]===wording)return null;
+    return sentencePatch(base,owner,id,base.catalog[id],wording);
+  },[livePreview,sections,catalog]);
+  const visibleSections=sectionPreview?.draft.sections||sentencePreview?.sections||sections;
   const visibleCatalog=sectionPreview?.draft.catalog||catalog;
   const visibleShelf=sectionPreview?.draft.shelfIds||shelfIds;
   const hydratedSections = useMemo(() => visibleSections.map(sec=>({
@@ -490,12 +529,8 @@ export default function App({session}) {
 
   const loadGrantExample=()=>{
     if(!window.confirm('Open the fictional MRI grant? Undo restores your current document.'))return;
-    const old=session.project();
-    try{
-      const draft=session.replaceProject((window as any).WordShiftManuscriptDemo.create((window as any).WordShiftDocument));
-      secIdCounterRef.current=Math.max(secIdCounterRef.current,1+draft.sections.length);
-      remember(latestStateRef.current,old);applyDraft(draft);setResizeId(null);setInspect(null);
-    }catch(e){setStorageError(String(e))}
+    try{replaceProject((window as any).WordShiftManuscriptDemo.create((window as any).WordShiftDocument))}
+    catch(e){setStorageError(String(e))}
   };
   const handleResetDemo = () => {
     if(!window.confirm('Open the 170-word study-room example? Undo restores your current document.'))return;
@@ -507,9 +542,7 @@ export default function App({session}) {
       b.nativeChecked = true;
     });
     const reset={catalog:freshCat,sections:createInitialSections(),shelfIds:[...INITIAL_SHELF_IDS],wordLimit:DEFAULT_WORD_LIMIT};
-    try{session.reset(reset)}catch(e){setStorageError(String(e));return}
-    secIdCounterRef.current=Math.max(secIdCounterRef.current,1+reset.sections.length);
-    remember(latestStateRef.current,oldProject);applyDraft(reset);setResizeId(null);
+    try{recordReplacement(session.reset(reset),oldProject)}catch(e){setStorageError(String(e));return}
     setGhostInput('');
     setHoveredBlockId(null);
     setTensionSectionId(null);
@@ -875,9 +908,11 @@ export default function App({session}) {
               )}<span className="budget-pencil" aria-hidden="true">✎</span>
             </button>
 
-            <nav className="workspace-nav text-xs" aria-label="Document tools">
-              <a href="/workspace#import">Import</a><a href="/workspace#export">Export</a><a href="/workspace#review">Review &amp; exchange</a>
-            </nav>
+            <details className="examples-menu" ref={documentMenu}>
+              <summary>Document</summary>
+              <div><button onClick={()=>openTool('import')}>Import manuscript…</button>
+              <button onClick={()=>openTool('export')}>Export manuscript…</button></div>
+            </details>
             <button className="text-xs font-semibold text-indigo-800" title="Undo last gesture (Ctrl+Z)" disabled={(!history.length&&lunaStatus.state!=='working')||!!dividerDrag||!!blockDrag} onClick={undo}>↶ Undo</button>
             <details className="examples-menu"><summary><RotateCcw className="w-3 h-3" aria-hidden="true"/> Examples</summary>
               <div><button onClick={handleResetDemo} disabled={!!dividerDrag||!!blockDrag}>Study-room abstract · 170w</button>
@@ -886,7 +921,7 @@ export default function App({session}) {
           </div>
         </div>
         <div className="max-w-6xl mx-auto flex items-center gap-2 flex-wrap text-xs mt-1" data-luna-status={lunaStatus.state}>
-          <a href="/workspace#connection" className="font-semibold text-slate-700 underline">{connection}</a>
+          <button type="button" onClick={()=>openTool('connection')} className="font-semibold text-slate-700 underline">{connection}</button>
           {session.notices?.length>0&&<span role="status">{session.notices.join(' ')}</span>}
           {storageError&&<span role="alert">Could not save this edit. {storageError}</span>}
           <span role="status" aria-live="polite" className={lunaStatus.state==='error'?'text-rose-700':'text-slate-600'}>
@@ -906,6 +941,9 @@ export default function App({session}) {
           {lunaStatus.state==='working'&&<button className="text-indigo-800 underline" onClick={cancelLuna}>Cancel rewrite</button>}
         </div>
       </header>
+      {tool==='review'&&<ReviewChanges project={project} onApply={replaceProject} onClose={()=>setTool(null)}/>}
+      {tool&&tool!=='review'&&<DocumentTools key={tool} tool={tool} project={project} onImport={replaceProject}
+        onConnection={(settings,token)=>{cancelLuna();updateConnection(settings,token)}} onClose={()=>setTool(null)}/>}
       {growOwner&&<WordingEditor key={expandBlock} block={catalog[expandBlock]} owner={growOwner} base={current}
         onClose={()=>setExpandBlock(null)} onSave={d=>{remember(current);applyDraft(d);setExpandBlock(null);showWhisper('Wording added · '+total(d)+' words','indigo')}}/>}
       {budgetOpen&&<BudgetEditor initial={wordLimit} actual={totalActualWords} onClose={()=>setBudgetOpen(false)} onSave={n=>{
@@ -1129,7 +1167,10 @@ export default function App({session}) {
 
                 const bounds=dividerBounds(sec,sectionPreview?.draft||current);
                 const compression=bounds.sourceWords?displaySpanWords/bounds.sourceWords:1;
-                const liquidPct=100*(1-Math.min(1,bounds.fixed/Math.max(1,displaySpanWords)));
+                const savedSpan=hyd.maxWords-hyd.minWords;
+                const liquidRatio=savedSpan>0?hyd.liquidWords/savedSpan:
+                  (displaySpanWords-bounds.fixed)/Math.max(1,bounds.sourceWords);
+                const liquidPct=100*Math.max(0,Math.min(1,liquidRatio));
                 const isDropHovered =
                   blockDrag?.active &&
                   blockDrag.hoverTarget?.type === 'section' &&
@@ -1171,6 +1212,7 @@ export default function App({session}) {
                     {/* Subtle Liquid Buffer Level Overlay */}
                     <div
                       className="absolute inset-y-0 left-0 pointer-events-none transition-all duration-200 rounded-l-lg"
+                      data-liquid-fill={sec.id} aria-hidden="true"
                       style={{
                         width: `${liquidPct}%`,
                         background: theme.liquidFill
@@ -1256,12 +1298,12 @@ export default function App({session}) {
                         </span>
                       ) : (
                         <span className="text-slate-600/90 font-medium">
-                        {densityLabel(displaySpanWords,bounds.sourceWords)} · {Math.round(compression*100)}%
+                        {hyd.liquidWords>0?'Can shorten by '+hyd.liquidWords+'w':densityLabel(displaySpanWords,bounds.sourceWords)}
                         </span>
                       )}
-                      {bounds.fixed > 0 && (
+                      {hyd.solidFloorWords > 0 && (
                         <span className="text-slate-700 font-semibold tabular-nums">
-                          Locked: {bounds.fixed}w
+                          Core: {hyd.solidFloorWords}w
                         </span>
                       )}
                     </div>
@@ -1402,9 +1444,11 @@ export default function App({session}) {
               · Select words to protect them. Drag ↔ sideways to resize a sentence or up to anchor its idea.
               </span>
             </div>
-            <span className="text-xs font-semibold tabular-nums text-slate-500">
-              {hydratedSections.length} sections · {totalActualWords} words
-            </span>
+            <div className="flex items-center gap-3 text-xs font-semibold tabular-nums text-slate-500">
+              {pendingChanges.length>0&&<button className="review-trigger" type="button" onClick={()=>openTool('review')}>
+                Review changes · {pendingChanges.length}</button>}
+              <span>{hydratedSections.length} sections · {totalActualWords} words</span>
+            </div>
           </div>
 
           <ManuscriptSelection base={current} onSave={draft=>{remember(current);applyDraft(draft)}} onResize={openSentenceResize}/>
@@ -1449,7 +1493,7 @@ export default function App({session}) {
                       return (
                         <span key={blkId} className="sentence-with-handle">
                         <span
-                        data-sentence={blkId} data-verbatim={preservation(blk).exact ? true : undefined} data-resize-active={resizeId===blkId||undefined}
+                        data-sentence={blkId} data-preview-wording={sentencePreview&&livePreview?.id===blkId?true:undefined} data-verbatim={preservation(blk).exact ? true : undefined} data-resize-active={resizeId===blkId||undefined}
                           tabIndex={0} aria-keyshortcuts="Shift+F10"
                           onKeyDown={e=>{
                             if(e.shiftKey && ['ArrowRight','ArrowLeft'].includes(e.key)){

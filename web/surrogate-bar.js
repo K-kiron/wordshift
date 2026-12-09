@@ -8,7 +8,7 @@
   const rank = unit => unit.priority === 'optional' ? 0 : unit.priority === 'flexible' ? 1 : 2;
   const exact = unit => unit.locked;
   const core = unit => exact(unit) || unit.solid || unit.priority === 'required';
-  const mayPop = unit => !core(unit) && !unit.keepPhrase;
+  const mayPop = unit => !core(unit) && !unit.keepPhrase && !unit.fluid?.protection?.phrases?.length;
   const words = text => D.count(text);
   const summarize = text => {
     const parts = text.trim().split(/\s+/);
@@ -21,6 +21,8 @@
     return unit.variants.flatMap((text, level) => {
       if (level === unit.level) text = range.text;
       if (!text?.trim() || (unit.keepPhrase && !text.includes(unit.keepPhrase))) return [];
+      const C = global.WordShiftContent;
+      if (C && (!C.protectedWordsMatch(unit,text) || !C.knownMeaning(unit,text))) return [];
       return [{level, words:words(text)}];
     });
   }

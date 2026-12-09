@@ -46,6 +46,28 @@ test('session and connection settings keep keys out of responses and clear only 
   assert.equal((await api('/api/rewrite', { body: doc })).status, 409);
 });
 
+test('fluid edits use the saved model, shared token, and private connection without exposing credentials', async t => {
+  const requests = [];
+  const { api, connection } = await setup(t, {}, async (req, res) => {
+    let body = '';
+    for await (const chunk of req) body += chunk;
+    requests.push(JSON.parse(body));
+    res.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify({ sentences: [{ id: 's1', text: 'Rooms have seats.' }] }) } }] }));
+  });
+  const body = { scope: 'sentence', targetWords: 3, sentences: [{ id: 's1', text: 'These rooms always have several seats.' }] };
+  assert.equal((await api('/api/fluid-rewrite', { body })).status, 409);
+  await api('/api/connection', { method: 'PUT', body: connection });
+  assert.equal((await api('/api/fluid-rewrite', { body, extraHeaders: { 'X-WordShift-Token': '' } })).status, 403);
+  assert.equal((await api('/api/fluid-rewrite', { body: { ...body, targetWords: 0 } })).status, 400);
+  assert.equal(requests.length, 0);
+  const result = await api('/api/fluid-rewrite', { body });
+  assert.equal(result.status, 200);
+  assert.equal(result.data.model, connection.model);
+  assert.equal(result.data.actualWords, 3);
+  assert.equal(requests[0].model, connection.model);
+  assert.equal(JSON.stringify(result.data).includes(connection.apiKey), false);
+});
+
 test('mutations require the session token and actual same origin; hostile hosts cannot read session', async t => {
   const { api, baseUrl, connection, headers, server } = await setup(t);
   assert.equal((await api('/api/connection', { method: 'PUT', body: connection, extraHeaders: { 'X-WordShift-Token': '' } })).status, 403);
@@ -347,7 +369,10 @@ test('valid off-target prose is an explicitly measured preview, and zero targets
   assert.equal(doc.sections[0].text, 'Original source.');
 });
 
-test('disconnecting a client cancels the upstream request', async t => {
+for (const [route, input] of [
+  ['/api/rewrite', doc],
+  ['/api/fluid-rewrite', { scope: 'sentence', targetWords: 3, sentences: [{ id: 's1', text: 'These rooms have several seats.' }] }]
+]) test(`disconnecting a client cancels the upstream request for ${route}`, async t => {
   let notifyStarted;
   let notifyClosed;
   const started = new Promise(resolve => { notifyStarted = resolve; });
@@ -358,9 +383,9 @@ test('disconnecting a client cancels the upstream request', async t => {
     notifyStarted();
   });
   await api('/api/connection', { method: 'PUT', body: connection });
-  const request = http.request(`${baseUrl}/api/rewrite`, { method: 'POST', headers });
+  const request = http.request(baseUrl + route, { method: 'POST', headers });
   request.on('error', () => {});
-  request.end(JSON.stringify(doc));
+  request.end(JSON.stringify(input));
   await started;
   request.destroy();
   await Promise.race([closed, new Promise((_, reject) => setTimeout(() => reject(new Error('Upstream did not cancel')), 500).unref())]);
@@ -382,6 +407,10 @@ test('API rejects malformed, oversized, and wrong-type bodies safely; timeouts a
 
 test('static allowlist, redirect, security headers, and API no-store protect local files', async t => {
   const { baseUrl } = await setup(t);
+  assert.match(await (await fetch(baseUrl + '/')).text(), /src="\/fluid\.js"/);
+  for (const route of ['/workspace', '/workspace/']) {
+    assert.match(await (await fetch(baseUrl + route)).text(), /src="\/app\.js"/);
+  }
   for (const route of ['/server.cjs', '/lib/provider.cjs', '/test/mock-provider.cjs', '/.git/config', '/../README.md', '/demo/../../README.md']) {
     assert.equal((await fetch(`${baseUrl}${route}`)).status, 404);
   }

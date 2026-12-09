@@ -1,0 +1,107 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const D = require('../web/document.js');
+globalThis.WordShiftDocument = D;
+const {computeSectionHydration, dropPlan, shelfWording} = require('../web/fluid/model.ts');
+
+function block(id, texts, attributes = {}) {
+  return {id, label:id, sourceText:texts[0], tiers:texts, priority:25, solid:false, ...attributes};
+}
+
+function section(id, sentences) {
+  const budget = D.count(Object.values(sentences).join(' '));
+  return {id, title:id, themeKey:'problem', blockIds:Object.keys(sentences), budgetWords:budget,
+    authoredLayout:{budget, sentences}};
+}
+
+function lines(draft, sectionId) {
+  return computeSectionHydration(draft.sections.find(s => s.id === sectionId), draft.catalog).sentencesById;
+}
+
+function move(draft, id, fromSectionId, target) {
+  return dropPlan(draft, {blockId:id, fromSectionId, originZone:fromSectionId ? 'bar' : 'shelf'}, target, 0, 'sec-new');
+}
+
+const full = 'On a small screen, readers must compare room names, floors, and seat counts while remembering which rooms they have already checked.';
+const short = 'Compare rooms.';
+
+function manuscript() {
+  return {
+    wordLimit:170, shelfIds:[],
+    catalog:{
+      screen:block('screen', [short, full]),
+      left:block('left', ['Other words.', 'Keep this.']),
+      right:block('right', ['Old version.', 'Stay here.'])
+    },
+    sections:[section('sec-1', {left:'Keep this.', screen:full}), section('sec-2', {right:'Stay here.'})]
+  };
+}
+
+test('dragging a sentence to an intermediate new section preserves its 21 words and both neighbours', () => {
+  const base = manuscript();
+  const {draft} = move(base, 'screen', 'sec-1', {type:'gap', beforeId:'sec-2'});
+  assert.deepEqual(draft.sections.map(s => s.id), ['sec-1','sec-new','sec-2']);
+  assert.deepEqual(lines(draft, 'sec-new'), {screen:full});
+  assert.equal(draft.sections[1].budgetWords, 21);
+  assert.deepEqual(lines(draft, 'sec-1'), {left:'Keep this.'});
+  assert.deepEqual(lines(draft, 'sec-2'), {right:'Stay here.'});
+  assert.equal(draft.wordLimit, 170);
+  assert.deepEqual(lines(base, 'sec-1'), {left:'Keep this.', screen:full});
+});
+
+test('moving into an existing section grows it by the actual sentence length and preserves its rules', () => {
+  const base = manuscript();
+  const fact = 'checked-rooms', phrase = 'seat counts';
+  const protection = {facts:[fact], phrases:[phrase], reference:full, referenceFacts:[fact], exact:''};
+  base.catalog.screen.protection = protection;
+  const {draft} = move(base, 'screen', 'sec-1', {type:'section', sectionId:'sec-2'});
+  assert.deepEqual(lines(draft, 'sec-2'), {right:'Stay here.', screen:full});
+  assert.equal(draft.sections[1].budgetWords, 23);
+  assert.deepEqual(lines(draft, 'sec-1'), {left:'Keep this.'});
+  assert.deepEqual(draft.catalog.screen.protection, protection);
+});
+
+test('manual shelf and return retain the chosen wording and count even with alternatives', () => {
+  const base = manuscript();
+  const shelved = move(base, 'screen', 'sec-1', {type:'shelf'}).draft;
+  assert.deepEqual(shelved.shelfIds, ['screen']);
+  assert.equal(shelfWording(shelved.catalog.screen).text, full);
+  assert.equal(shelfWording(shelved.catalog.screen).words, 21);
+  assert.deepEqual(lines(shelved, 'sec-1'), {left:'Keep this.'});
+  const restored = move(shelved, 'screen', null, {type:'tail'}).draft;
+  assert.deepEqual(lines(restored, 'sec-new'), {screen:full});
+  assert.equal(restored.catalog.screen.shelfText, undefined);
+  assert.deepEqual(restored.shelfIds, []);
+  assert.equal(restored.wordLimit, 170);
+});
+
+test('shelf exchange shortens only the donor needed to fit the incoming shelf wording', () => {
+  const catalog = {
+    flexible:block('flexible', ['Compact now.', 'This text previously took six words.']),
+    neighbour:block('neighbour', ['This stays.', 'Same size.']),
+    incoming:block('incoming', ['Old.', 'Add four new words.'], {shelfText:'Add four new words.'})
+  };
+  const base = {catalog, shelfIds:['incoming'], sections:[
+    section('sec-1', {flexible:'This text previously took six words.', neighbour:'This stays.'})
+  ]};
+  const {draft, removed} = move(base, 'incoming', null, {type:'section',sectionId:'sec-1'});
+  assert.deepEqual(removed, []);
+  assert.deepEqual(lines(draft, 'sec-1'), {flexible:'Compact now.', neighbour:'This stays.', incoming:'Add four new words.'});
+  assert.equal(draft.sections[0].budgetWords, base.sections[0].budgetWords);
+});
+
+test('shelf exchange displaces a soft donor at its displayed wording and respects a locked sentence', () => {
+  const catalog = {
+    anchor:block('anchor', ['Locked text.', 'Softer.'], {priority:1, protection:{exact:'Locked text.'}}),
+    donor:block('donor', ['Two words.', 'Original text illustrated.']),
+    incoming:block('incoming', ['One.', 'We add this.'], {shelfText:'We add this.'})
+  };
+  const base = {catalog, shelfIds:['incoming'], sections:[
+    section('sec-1', {anchor:'Locked text.', donor:'Original text illustrated.'})
+  ]};
+  const {draft, removed} = move(base, 'incoming', null, {type:'section',sectionId:'sec-1'});
+  assert.deepEqual(removed, ['donor']);
+  assert.deepEqual(draft.shelfIds, ['donor']);
+  assert.deepEqual(lines(draft, 'sec-1'), {anchor:'Locked text.', incoming:'We add this.'});
+  assert.equal(shelfWording(draft.catalog.donor).text, 'Original text illustrated.');
+});

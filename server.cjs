@@ -5,9 +5,15 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { ProviderError, validateConnection, publicConnection, rewrite, contentVariants, ideaSentence, sectionTitle, testConnection } = require('./lib/provider.cjs');
+const { rewriteFluid } = require('./lib/fluid-rewrite.cjs');
 
 const STATIC_FILES = new Map([
-  ['/', ['web/index.html', 'text/html; charset=utf-8']],
+  ['/', ['web/fluid.html', 'text/html; charset=utf-8']],
+  ['/fluid.js', ['web/dist/fluid.js', 'text/javascript; charset=utf-8']],
+  ['/fluid.css', ['web/dist/fluid.css', 'text/css; charset=utf-8']],
+  ['/fluid-document.js', ['web/fluid-document.js', 'text/javascript; charset=utf-8']],
+  ['/workspace', ['web/index.html', 'text/html; charset=utf-8']],
+  ['/workspace/', ['web/index.html', 'text/html; charset=utf-8']],
   ...['app.js', 'document.js', 'diff.js', 'review.js', 'content.js', 'exchange-plans.js', 'content-ui.js', 'manuscript-demo.js', 'manuscript-import.js', 'surrogate-bar.js'].map(name => [`/${name}`, [`web/${name}`, 'text/javascript; charset=utf-8']]),
   ['/style.css', ['web/style.css', 'text/css; charset=utf-8']],
   ['/content.css', ['web/content.css', 'text/css; charset=utf-8']],
@@ -109,6 +115,12 @@ function createServer({ rootDir = __dirname, providerTimeoutMs = 300000 } = {}) 
           if (!connection) throw new ProviderError('connection_required', 'Connect a model before drafting an idea.', 409);
           const activeConnection = connection;
           json(res, 200, await ideaSentence(activeConnection, await readJson(req), options));
+          return;
+        }
+        if (req.method === 'POST' && pathname === '/api/fluid-rewrite') {
+          if (!connection) throw new ProviderError('connection_required', 'Connect a model before rewriting the manuscript.', 409);
+          const activeConnection = connection;
+          json(res, 200, await rewriteFluid(activeConnection, await readJson(req), options));
           return;
         }
         if (req.method === 'POST' && pathname === '/api/section-title') {

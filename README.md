@@ -1,36 +1,29 @@
 # WordShift
 
-WordShift is a local writing workspace for expanding and shortening text toward desired word counts. Import a draft, set section targets and proportions, add missing sections, and review each proposed addition or deletion before it becomes part of your draft.
-
-On first visit, the manuscript opens with a fictional grant abstract at 228 words and a 180-word limit. Drag the right edge of a section toward the left to try a shorter wording. Keep dragging to move a removable passage onto the shelf. The bar and manuscript show the same working draft, and **Undo** restores the previous gesture.
-
-Drag a shelf card into a section to put its wording into the manuscript. Drop it on the dashed end of the bar to create a section. Focus or hover over a shelf card to read the excluded passage. **Show changes** and the review desk let you compare the working and accepted wording before accepting a revision.
-
-**Import** opens your own text, Markdown, or project JSON. For plain text and Markdown, **Make sentences draggable** creates cards from complete, identifiable sentences. Some sentences have local shorter forms. You can add your own detail levels or request suggestions from a connected model. A project file restores its saved cards and protections. Subsequent visits reopen your saved workspace. **Load example** and **New document** are available for switching manuscripts.
-
-The earlier preset prototype is preserved in [`demo/`](demo/README.md).
+WordShift is a local manuscript editor for deciding which ideas earn space under a word limit. The primary workspace opens with a four-section, 170-word fictional abstract on finding study rooms. A saved document takes precedence.
 
 ## Run locally
 
-Install Node.js 24 or newer, then run from this repository:
+Use Node.js 24 or later. Install the locked dependencies and start the workspace:
 
 ```sh
+npm ci
 npm start
 ```
 
-Open [http://127.0.0.1:8787/](http://127.0.0.1:8787/). There are no package dependencies or installation steps. Keep the server running while using the workspace.
+Open [WordShift](http://127.0.0.1:8787/). Startup builds the editor locally. The server listens on the loopback address for one writer on this computer.
 
-Open **Connect a model** and configure your provider:
+**Connect a model** opens the provider settings. Enter the compatible API root (for example `https://api.openai.com/v1`), the provider’s model ID (for example `gpt-6-luna`), and the API key. A local HTTP provider may accept a blank key. **Test connection** checks the entered settings. **Save connection** applies them to the running server. Select **Fluid manuscript** to return to the editor. Credentials stay in server memory. Rewrites use the provider’s chat completions endpoint and may incur charges.
 
-| Field | What to enter |
-| --- | --- |
-| Base URL | The compatible API root, such as `https://api.openai.com/v1`, including any provider-specific prefix. Do not append `/chat/completions`. |
-| Model ID | The exact model identifier supplied by your provider. |
-| API key | Your provider key. A loopback provider using HTTP may allow a blank key. |
+## Edit in the manuscript
 
-Use **Test connection**, then **Save connection**. Testing checks the entered settings without replacing the active connection; only Save applies them. A running compatible provider, with credentials where required, is needed to generate prose; provider calls may incur charges. The default local address serves one user on the same computer. This prototype is not ready for shared hosting or production deployment.
+- **Protect a passage.** Select text in the manuscript and click **Keep meaning** to protect the selection in one action. **Specify a different meaning…** lets you pick a fact or describe one explicitly. **Keep exact words** preserves the selected wording. **Lock sentence** keeps the entire sentence verbatim. Selection can span sentences. The labels next to a sentence show its active rules and let you release them individually.
+- **Resize a sentence.** Drag its ↔ handle horizontally or use the length control. Pull the same handle upward to anchor the idea in its section. With a connected model, releasing the handle requests a rewrite for that sentence. The other sentences keep their wording. Independent model review checks protected meaning. Local checks enforce exact words and sentence locks. Inspect **Compare this rewrite** to judge the result and see the actual count.
+- **Resize a section.** Drag its right divider. The density indication estimates compression from word counts. As you cross a shelf threshold, eligible ideas move out in the preview. Protected ideas stay. Drag back or press Escape to reconsider. On release the model rewrites the remaining text. The wording and shelf changes commit together, and **Undo** reverses the gesture. With no model connected the editor uses available local wordings and shelf movements.
+- **Move and budget.** Drag cards between sections, onto the shelf, or into a gap to create a section. **Section order** also supports reordering. Click the limit flag to enter a number or hold it to drag it along the ruler. The axis adapts to the limit.
+- **Review or exchange content.** **Review & exchange** opens the same document with the review desk, four-level wording editor, exchange plans and full target controls. Import text, Markdown, or WordShift project JSON there. Export project JSON to retain editing state. **Examples** switches between the 170-word study-room abstract and the 228-word grant. The grant's first sentence has local alternatives with different lengths for preserving the two-week delay, the literal phrase “MRI delays”, or the entire sentence.
 
-The local server forwards requests using the provider's [chat completions interface](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create). Compatible providers can differ in supported models and response formats. The connection check uses the provider's models endpoint where supported; a successful check does not guarantee that every model can complete a rewrite.
+The earlier preset prototype is available under [demo](demo/README.md).
 
 ## Allocate content under a shared budget
 

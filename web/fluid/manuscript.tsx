@@ -1265,7 +1265,7 @@ export default function App({session}) {
                 </select>}
           <div className="instrument"><div data-budget-scale={scaleMaxWords} className="relative pb-1 select-none"
             style={{'--comparison-height':barFeedback.height+'px'} as React.CSSProperties}>
-            <div data-budget-marker="on-scale" style={{left:limitLeftPct+'%', '--flag-ink':isWithinLimit?'#bf241f':'#891911'} as React.CSSProperties}>
+            <div data-budget-marker="on-scale" style={{left:limitLeftPct+'%', '--flag-ink':isWithinLimit?'#087451':'#b42328'} as React.CSSProperties}>
               <div style={{position:'absolute',width:0,height:'100%',top:0,
                 '--flag-shift':limitLeftPct<12?'0%':limitLeftPct>88?'-100%':'-50%'} as React.CSSProperties}>
                 <BudgetFlag value={visibleLimit} domain={scaleMaxWords} track={barTrackRef} onPreview={setLimitPreview}

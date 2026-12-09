@@ -39,10 +39,9 @@
 .fusion-instrument .instrument { margin-top: 0; }
 .fusion-instrument .limit-flag {
   height: 29px; padding-inline: 9px; border: 1.5px solid var(--flag-ink); border-radius: 4px;
-  background: #fff; color: var(--flag-ink); box-shadow: none; bottom: calc(100% + 4px);
+  background: var(--flag-ink); color: #fff; box-shadow: none; bottom: calc(100% + 4px);
   font: 650 clamp(13px, 1.1vw, 17px)/1 var(--interface-face);
 }
-.fusion-workspace:has(.ms-budget[data-over=true]) .limit-flag { color: #fff; background: var(--flag-ink); }
 .fusion-instrument .limit-flag:disabled, .fusion-workspace .ms-budget:disabled { opacity: 1; }
 .fusion-prose [data-preview-cut] { margin-inline-end: .12em; }
 .fusion-instrument [data-budget-marker]::before { right: -1px; border-left-width: 2px; }

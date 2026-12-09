@@ -5,7 +5,6 @@
   let state=D.create(), history=[], scope='all', selected=null, editor=null, controlIds='', csrfToken='', connection={configured:false,hasKey:false}, request=null, revision=0, timer=null, gesture=null, recovery=null, connectionBusy=false, connectionTest=null, importRevision=0, importLoading=false;
   const clone=value=>JSON.parse(JSON.stringify(value));
   let highlightedUnit = null, passage = null, variantRequest = null;
-  const sectionTitleRequests = new Map();
   const canvas = WordShiftContentUI.create({
     root: $('content-workspace'), getState: () => state, change, notify, highlight, stageExchange,
     isConnected: () => connection.configured,
@@ -41,7 +40,6 @@
     stageExchange,
     notify,
     highlight,
-    requestSectionTitle,
     isConnected: () => connection.configured,
     async draftIdea(idea, signal) {
       const sections = state.sections.map(section => ({
@@ -69,56 +67,6 @@
     const result=D.targetStatus(target,actual);
     return result.met?'within target range':`${Math.abs(result.deviation)} ${result.deviation<0?'below':'above'} target`;
   }
-  function cancelSectionTitle(id) {
-    sectionTitleRequests.get(id)?.controller.abort();
-    sectionTitleRequests.delete(id);
-  }
-  function cancelSectionTitles() {
-    for (const id of sectionTitleRequests.keys()) cancelSectionTitle(id);
-  }
-  function pruneSectionTitles(next) {
-    for (const [id, ticket] of sectionTitleRequests) {
-      const section = next.sections.find(item=>item.id === id);
-      const text = next.draft?.sections.find(item=>item.id === id)?.text ?? section?.text;
-      if (section?.title !== ticket.originalTitle || text !== ticket.text) cancelSectionTitle(id);
-    }
-  }
-  function applySectionTitles() {
-    if (gesture || document.activeElement?.dataset?.sectionTitle) return;
-    let changed = false;
-    for (const [id, ticket] of sectionTitleRequests) {
-      if (!ticket.title) continue;
-      sectionTitleRequests.delete(id);
-      state = D.updateSection(state, id, {title:ticket.title});
-      // Make the automatic title part of the drop, including when undoing later edits.
-      const laterSnapshots = history.slice(history.indexOf(ticket.beforeDrop) + 1);
-      for (const entry of laterSnapshots) {
-        const section = entry.state.sections.find(item=>item.id === id);
-        if (section?.title === ticket.originalTitle) section.title = ticket.title;
-      }
-      changed = true;
-    }
-    if (changed) {save();render();}
-  }
-  async function requestSectionTitle(id) {
-    if (!connection.configured || connectionBusy) return;
-    const section = state.sections.find(item=>item.id === id);
-    const text = D.workingText(state, id);
-    const controller = new AbortController();
-    const ticket = {controller, text, originalTitle:section.title, beforeDrop:history.at(-1)};
-    sectionTitleRequests.set(id, ticket);
-    try {
-      const {title} = await api('section-title', {method:'POST', body:{text}, signal:controller.signal});
-      if (sectionTitleRequests.get(id) !== ticket) return;
-      if (typeof title !== 'string' || !title.trim() || title.length > 120) throw new Error('Invalid section title.');
-      ticket.title = title.trim();
-      applySectionTitles();
-    } catch {
-      if (sectionTitleRequests.get(id) !== ticket) return;
-      sectionTitleRequests.delete(id);
-      notify('Could not generate a title. You can rename the new section in section settings.', true);
-    }
-  }
   function invalidate(message) {
     revision++;clearTimeout(timer);timer=null;
     variantRequest?.abort();
@@ -140,7 +88,6 @@
       if(record&&gesture)endGesture();
       const next=D.validate(fn(state));
       if(JSON.stringify(next)===JSON.stringify(state))return false;
-      pruneSectionTitles(next);
       if(record)remember();invalidate();state=next;save();if(paint)render();else renderActions();return true;
     } catch(error){notify(error.message,true);if(paint)render();return false;}
   }
@@ -211,7 +158,6 @@
       const changedIds=new Set(result.sections.filter(section=>section.text!==D.workingText(state,section.id)).map(section=>section.id));
       const next=D.stage(state,result.sections);
       surrogate?.cancelIdea();
-      pruneSectionTitles(next);
       remember();state=next;revision++;request=null;save();
       const pending=D.pending(state);scope='all';select(pending.find(change=>changedIds.has(change.sectionId))||pending[0]);
       if (changedIds.size) $('show-changes').checked = true;
@@ -242,20 +188,17 @@
     if (changed) remember(before);
     renderActions();
     if (changed && before.requestRewrite) autoRequest();
-    applySectionTitles();
   }
   function cancelGesture() {
     if (!gesture) return;
     const before = gesture;
     gesture = null;
     invalidate();
-    pruneSectionTitles(before.state);
     state = before.state;
     scope = before.scope;
     selected = before.selected;
     save();
     render();
-    applySectionTitles();
   }
   function numberInput(id,fn) {
     const input=$(id);
@@ -418,9 +361,7 @@
     $('document-count').textContent=`${counts.working} working words · ${counts.accepted} accepted`;
     document.querySelectorAll('[data-section-title]').forEach(input=>{
       const id = input.dataset.sectionTitle;
-      input.oninput = () => cancelSectionTitle(id);
       input.onchange = () => change(doc=>D.updateSection(doc,id,{title:input.value.trim()||'Untitled section'}));
-      input.onblur = () => { if (sectionTitleRequests.size) setTimeout(applySectionTitles, 0); };
     });
     document.querySelectorAll('[data-edit]').forEach(button=>button.onclick=()=>{
       editor=button.dataset.edit;const section=state.sections.find(s=>s.id===editor);$('edit-heading').textContent=`Edit ${section.title}`;$('edit-text').value=section.text;$('edit-count').textContent=`${D.count($('edit-text').value)} words`;$('edit-dialog').showModal();$('edit-text').focus();
@@ -523,7 +464,7 @@
     let body;
     try{body=connectionBody();}catch(error){$('connection-message').textContent=error.message;return false;}
     cancelConnectionTest();connectionBusy=true;renderActions();
-    try {cancelSectionTitles();invalidate('Request cancelled because the connection changed.');const data=await api('connection',{method:'PUT',body});connection=data.connection;$('api-key').value='';$('disconnect').disabled=false;renderActions();$('key-status').textContent=connection.hasKey?'Connection is configured. Your key is held only in local server memory.':'Connection is configured without a key for this local provider.';if(close)$('connection-dialog').close();status('Model configured. Import your writing or request a revision.');return true;}
+    try {invalidate('Request cancelled because the connection changed.');const data=await api('connection',{method:'PUT',body});connection=data.connection;$('api-key').value='';$('disconnect').disabled=false;renderActions();$('key-status').textContent=connection.hasKey?'Connection is configured. Your key is held only in local server memory.':'Connection is configured without a key for this local provider.';if(close)$('connection-dialog').close();status('Model configured. Import your writing or request a revision.');return true;}
     catch(error){$('connection-message').textContent=error.message;return false;}finally{connectionBusy=false;renderActions();}
   }
   $('connection-open').onclick=()=>{connectionFields();$('connection-dialog').showModal();};
@@ -537,7 +478,7 @@
     try{const data=await api('connection/test',{method:'POST',body,signal:ticket.controller.signal});if(connectionTest!==ticket)return;$('connection-message').textContent=data.warning|| (data.modelFound?'Connection checked. Your model is listed by the provider. Save connection to use these settings.':'Connection checked. Model availability must be verified by a rewrite. Save connection to use these settings.');}
     catch(error){if(connectionTest===ticket&&error.name!=='AbortError')$('connection-message').textContent=error.message;}finally{if(connectionTest===ticket)connectionTest=null;renderActions();}
   };
-  $('disconnect').onclick=async()=>{if(connectionBusy)return;cancelConnectionTest();connectionBusy=true;renderActions();try{cancelSectionTitles();invalidate();connection=(await api('connection',{method:'DELETE'})).connection;connectionFields();status('Disconnected. Drafts remain on this device.');}catch(error){$('connection-message').textContent=error.message;}finally{connectionBusy=false;renderActions();}};
+  $('disconnect').onclick=async()=>{if(connectionBusy)return;cancelConnectionTest();connectionBusy=true;renderActions();try{invalidate();connection=(await api('connection',{method:'DELETE'})).connection;connectionFields();status('Disconnected. Drafts remain on this device.');}catch(error){$('connection-message').textContent=error.message;}finally{connectionBusy=false;renderActions();}};
   for(const id of ['base-url','model-id','api-key'])$(id).oninput=()=>{cancelConnectionTest();$('connection-message').textContent='';renderActions();};
   document.querySelectorAll('[data-close]').forEach(button=>button.onclick=()=>{$(button.dataset.close).close();if(button.dataset.close==='connection-dialog')$('api-key').value='';});
   $('connection-dialog').addEventListener('close',()=>{cancelConnectionTest();$('api-key').value='';renderActions();});
@@ -565,7 +506,7 @@
   $('review-section').onchange=()=>{scope=$('review-section').value;select(null);render();};
   for(const [id,step] of [['review-prev',-1],['review-next',1]])$(id).onclick=()=>{const pending=availableChanges(),index=pending.findIndex(isSelected),next=pending[index+step];if(next){select(next);render();focusSelected();}};
   $('accept-all').onclick=()=>change(D.acceptAll);$('reject-all').onclick=()=>change(D.rejectAll);
-  $('undo').onclick=()=>{const last=history.pop();if(!last)return;invalidate();pruneSectionTitles(last.state);canvas.reset();if (surrogate) surrogate.reset();state=last.state;scope=last.scope;selected=last.selected;save();render();applySectionTitles();status('Restored the previous document state.');};
+  $('undo').onclick=()=>{const last=history.pop();if(!last)return;invalidate();canvas.reset();if (surrogate) surrogate.reset();state=last.state;scope=last.scope;selected=last.selected;save();render();status('Restored the previous document state.');};
   $('document-title').oninput=()=>change(doc=>D.updateMeta(doc,{title:$('document-title').value}),{paint:false});
   $('instructions').oninput=()=>change(doc=>D.updateMeta(doc,{instructions:$('instructions').value}),{paint:false});
   $('add-section').onclick=()=>{
@@ -603,7 +544,6 @@
       const isProject=parsed&&typeof parsed==='object'&&('version' in parsed||'sections' in parsed);
       let next=projectFile||isProject?D.validate(parsed):D.importText(text);
       if (!projectFile && !isProject && $('import-cards').checked) next=WordShiftPassages.prepare(next, D);
-      cancelSectionTitles();
       canvas.reset();
       if (surrogate) surrogate.reset();
       recovery=null;$('storage-notice').hidden=true;$('recovery').hidden=true;
@@ -617,10 +557,9 @@
     else download(`# ${state.title}\n\n`+state.sections.map(s=>`## ${s.title}\n\n${kind==='working'?D.workingText(state,s.id):s.text}`).join('\n\n'),'wordshift-'+kind+'.md');
     $('export-dialog').close();
   });
-  $('new-document').onclick=()=>confirmAction('Start a new document?','The saved workspace on this browser will be replaced. Export a project first to keep a permanent copy. Undo is available until you refresh.',()=>{cancelSectionTitles();canvas.reset();if (surrogate) surrogate.reset();recovery=null;$('storage-notice').hidden=true;$('recovery').hidden=true;if(!change(()=>D.create()))save();scope='all';select(null);render();});
+  $('new-document').onclick=()=>confirmAction('Start a new document?','The saved workspace on this browser will be replaced. Export a project first to keep a permanent copy. Undo is available until you refresh.',()=>{canvas.reset();if (surrogate) surrogate.reset();recovery=null;$('storage-notice').hidden=true;$('recovery').hidden=true;if(!change(()=>D.create()))save();scope='all';select(null);render();});
   $('load-manuscript-demo').onclick = () => confirmAction('Load the grant example?',
     'Open the three-section example at 228 words with a 180-word limit. Undo restores your current manuscript during this session.', () => {
-      cancelSectionTitles();
       canvas.reset();
       surrogate?.reset();
       change(() => WordShiftManuscriptDemo.create(D));

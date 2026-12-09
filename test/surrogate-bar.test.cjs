@@ -62,18 +62,20 @@ test('moving a card between sections preserves whether it is solid', () => {
   }
 });
 
-test('a shelf drop displaces destination wording and keeps the incoming block soft', () => {
-  const state=D.updateUnit(fixture(),'unit-1',{variants:['','','',full]});
-  const next=Bar.move(state,'unit-2','section-1');
-  assert.ok(D.workingText(next,'section-1').includes(spare));
-  assert.ok(!D.workingText(next,'section-1').includes(full));
-  assert.equal(D.workingText(next,'section-2'),D.workingText(state,'section-2'));
-  assert.equal(Boolean(next.units.find(u=>u.id==='unit-2').solid),false);
-  const removed=next.units.find(u=>u.id==='unit-1');
-  assert.equal(removed.sectionId,null);
-  assert.deepEqual(removed.fluid.shelfOrigin,{kind:'displaced',sectionId:'sec-1',title:'Background'});
-  assert.equal(next.units.find(u=>u.id==='unit-2').priority,'flexible');
-  assert.equal(next.budget,state.budget);
+test('a shelf drop keeps every sentence and can go over the word limit', () => {
+  const state = D.updateUnit(fixture(), 'unit-1', { variants:['', '', '', full] });
+  const next = Bar.move(state, 'unit-2', 'section-1');
+  const incoming = next.units.find(unit => unit.id === 'unit-2');
+  assert.equal(D.workingText(next, 'section-1'), D.workingText(state, 'section-1') + spare);
+  assert.equal(D.workingText(next, 'section-2'), D.workingText(state, 'section-2'));
+  assert.equal(next.units.find(unit => unit.id === 'unit-1').sectionId, 'section-1');
+  assert.equal(incoming.sectionId, 'section-1');
+  assert.equal(Boolean(incoming.solid), false);
+  assert.equal(incoming.priority, 'flexible');
+  assert.equal(D.counts(next).working, D.counts(state).working + D.count(spare));
+  assert.ok(D.counts(next).working > next.budget);
+  assert.equal(next.budget, state.budget);
+  assert.equal(next.mode, state.mode);
 });
 
 test('forming a section and packing its card stay together, or fail without affecting the document', () => {
@@ -107,12 +109,15 @@ test('new sections cannot reuse the original section ID of a shelf item', () => 
   assert.equal(D.addSection(D.validate(JSON.parse(D.serialize(state)))).sections.at(-1).id,'section-3');
 });
 
-test('a destination fits shorter incoming wording before ejecting resident findings', () => {
-  const state=require('../web/manuscript-demo.js').create(D);
-  const next=Bar.move(state,'unit-9','section-3');
-  assert.equal(D.counts(next).sections['section-3'].working,58);
-  assert.deepEqual(next.units.filter(u=>u.sectionId==='section-3').map(u=>u.id).sort(),['unit-7','unit-8','unit-9']);
-  assert.ok(next.units.find(u=>u.id==='unit-9').level < 3);
+test('moving a shelf card keeps its selected wording even when a shorter version is available', () => {
+  const state = require('../web/manuscript-demo.js').create(D);
+  const incoming = state.units.find(unit => unit.id === 'unit-9');
+  const wording = D.unitCoverage(state, incoming.id).text;
+  const next = Bar.move(state, incoming.id, 'section-3');
+  assert.equal(D.workingText(next, 'section-3'), D.workingText(state, 'section-3') + '\n\n' + wording);
+  assert.deepEqual(next.units.filter(unit => unit.sectionId === 'section-3').map(unit => unit.id).sort(),
+    ['unit-7', 'unit-8', 'unit-9']);
+  assert.equal(next.units.find(unit => unit.id === incoming.id).level, incoming.level);
 });
 
 test('density follows saved wording, including the last three words of compressible prose', () => {

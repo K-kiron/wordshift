@@ -207,6 +207,14 @@ export function allowedWordings(block,themeKey,position):Wording[] {
   }
   return allowed.sort((a,b) => a.words-b.words);
 }
+export function nearestWording(options:Wording[],current:string,target:number){
+  return options.reduce<Wording|undefined>((best,candidate)=>{
+    const distance=Math.abs(candidate.words-target);
+    const previous=best?Math.abs(best.words-target):Infinity;
+    return distance<previous||(distance===previous&&candidate.text===current)?candidate:best;
+  },undefined);
+}
+
 export function shelfWording(block):Wording {
   const pool = allowedWordings(block, block.lastSectionKey, 0);
   const text = block.squeezedFrom?.text || block.shelfText || block.sourceText;

@@ -1,7 +1,7 @@
 import React, { useState, useRef, useEffect, useMemo, useCallback } from 'react';
 import { countWords, formatSentenceForContext, Fact, factOptions, PhraseEdge, Protection, preservation, phraseRetained, Wording, allowedWordings, computeSectionHydration, total, sentencePatch } from './model';
 
-function EditorDialog({title,children,onClose}){
+export function EditorDialog({title,children,onClose}){
   const ref=useRef<HTMLDialogElement>(null);
   useEffect(()=>{const d=ref.current;d.showModal();return ()=>d.close()},[]);
   return <dialog ref={ref} className="ws-dialog" aria-label={title} onCancel={e=>{e.preventDefault();onClose()}}

@@ -13,19 +13,26 @@ npm start
 
 Open [WordShift](http://127.0.0.1:8787/). Startup builds the editor locally. The server listens on the loopback address for one writer on this computer.
 
-**Connect a model** opens the provider settings. Enter the compatible API root (for example `https://api.openai.com/v1`), the provider’s model ID (for example `gpt-6-luna`), and the API key. A local HTTP provider may accept a blank key. **Test connection** checks the entered settings. **Save connection** applies them to the running server. Select **Fluid manuscript** to return to the editor. Credentials stay in server memory. Rewrites use the provider’s chat completions endpoint and may incur charges.
+Click the model name or **Connect a model** to open settings over the manuscript. Enter the compatible API root (for example `https://api.openai.com/v1`), the provider’s model ID (for example `gpt-6-luna`), and the API key. A local HTTP provider may accept a blank key. **Test connection** checks the entered settings. **Save connection** applies them to the running server. The dialog closes after saving. Credentials stay in server memory. Rewrites use the provider’s chat completions endpoint and may incur charges.
 
 ## Edit in the manuscript
 
 - **Protect a passage.** Select text in the manuscript and click **Keep meaning** to protect the selection in one action. **Specify a different meaning…** lets you pick a fact or describe one explicitly. **Keep exact words** preserves the selected wording. **Lock sentence** keeps the entire sentence verbatim. Selection can span sentences. The labels next to a sentence show its active rules and let you release them individually.
-- **Resize a sentence.** Drag its ↔ handle horizontally or use the length control. Pull the same handle upward to anchor the idea in its section. With a connected model, releasing the handle requests a rewrite for that sentence. The other sentences keep their wording. Independent model review checks protected meaning. Local checks enforce exact words and sentence locks. Inspect **Compare this rewrite** to judge the result and see the actual count.
+- **Resize a sentence.** Drag its ↔ handle horizontally or use the length control. While dragging, the manuscript previews the nearest permitted saved wording. The length control shows available and excluded stops and offers a **Shortest allowed** shortcut. Pull the same handle upward to anchor the idea in its section. With a connected model, releasing the handle requests a rewrite for that sentence. The other sentences keep their wording. Independent model review checks protected meaning. Local checks enforce exact words and sentence locks. Inspect **Compare this rewrite** to judge the result and see the actual count.
 - **Resize a section.** Drag its right divider. The density indication estimates compression from word counts. As you cross a shelf threshold, eligible ideas move out in the preview. Protected ideas stay. Drag back or press Escape to reconsider. On release the model rewrites the remaining text. The wording and shelf changes commit together, and **Undo** reverses the gesture. With no model connected the editor uses available local wordings and shelf movements.
 - **Move and budget.** Drag cards between sections, onto the shelf, or into a gap to create a section. **Section order** also supports reordering. Click the limit flag to enter a number or hold it to drag it along the ruler. The axis adapts to the limit.
-- **Review or exchange content.** **Review & exchange** opens the same document with the review desk, four-level wording editor, exchange plans and full target controls. Import text, Markdown, or WordShift project JSON there. Export project JSON to retain editing state. **Examples** switches between the 170-word study-room abstract and the 228-word grant. The grant's first sentence has local alternatives with different lengths for preserving the two-week delay, the literal phrase “MRI delays”, or the entire sentence.
+- **Exchange content.** Drag an idea from the shelf into a section. The bar previews the displaced wording and resulting count. Select a card for keyboard placement options.
+- **Review changes.** When there are pending edits, **Review changes** appears beside the manuscript title. Inspect, accept, or reject the changes there. Each decision can be undone.
+- **Import or export.** Open **Document** to import text, Markdown, or project JSON, or to download the working text, accepted text, or full project.
+- **Try the grant example.** **Examples** switches between the 170-word study-room abstract and the 228-word MRI grant with a 180-word limit. The grant's first sentence has several saved lengths to try with **Keep meaning**, **Keep exact words**, and **Lock sentence**.
 
 The earlier preset prototype is available under [demo](demo/README.md).
 
-## Allocate content under a shared budget
+## Earlier workspace
+
+Existing bookmarks to `/workspace` still open the earlier workspace and share the saved document with the manuscript editor. The controls below describe that view.
+
+### Allocate content under a shared budget
 
 1. **Capture a passage.** Select unique wording within one section of the full article and choose **Make content card**. **Add a note** saves new material on the inventory shelf. **Copy to inventory** also lets you reuse a fragment from the Review Desk shelf. A click on a packed passage selects its card. **Show in article** locates the corresponding wording.
 2. **Choose its detail.** In **Edit detail levels**, enter Minimal, Concise, Detailed, or Full versions and describe which information each contains. You can ask a connected model to suggest alternatives from the Full text. Review the suggestions before saving them. For a qualification or figure, enter an exact phrase that each usable version must contain. Use **Must keep** for a packed unit that must stay in the article. Its wording can still be shortened while preserving the phrase. Use **Lock card** to freeze its current wording, level, and placement.

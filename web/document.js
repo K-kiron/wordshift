@@ -42,7 +42,9 @@
       ids.add(section.id);
       if (typeof section.locked !== 'boolean' || typeof section.kept !== 'boolean') throw new TypeError('Section protection must be boolean.');
       // Old projects automatically kept reviewed sections. Only an explicit lock now blocks rewriting.
-      return { id: section.id, title: string(section.title, 'Section title', 120), text: string(section.text, 'Section text', LIMITS.characters), target: integer(section.target, 'Section target', 0, LIMITS.budget), locked: section.locked, kept: false };
+      return { id: section.id, title: string(section.title, 'Section title', 120), text: string(section.text, 'Section text', LIMITS.characters), target: integer(section.target, 'Section target', 0, LIMITS.budget), locked: section.locked, kept: false,
+        ...(['problem','method','validation','impact','translation'].includes(section.fluidTheme) ? {fluidTheme:section.fluidTheme} : {}),
+        ...(section.fluidHidden === true ? {fluidHidden:true} : {}) };
     });
     if (state.sections.reduce((sum, section) => sum + section.target, 0) !== state.budget) throw new RangeError('Section targets must sum to the document budget.');
     if (raw.draft !== null) {
@@ -206,6 +208,10 @@
         spans.push({ start, end });
       }
       const unit = state.units.find(candidate => candidate.id === card.id);
+      if (!content.protectedWordsMatch(unit, quote || '')) throw new RangeError('The rewrite changed a protected passage.');
+      if (quote && unit.fluid?.protection?.facts?.length && supplied) {
+        unit.fluid.extraFacts = {...unit.fluid.extraFacts,[quote]:[...unit.fluid.protection.facts]};
+      }
       // Keep the accepted binding through successive generations until the writer reviews them.
       if (!Object.hasOwn(unit, 'beforeAnchor')) unit.beforeAnchor = unit.anchor ?? card.source;
       unit.anchor = quote;
@@ -276,6 +282,13 @@
       delete unit.beforeLevel;
     }
     state.draft = null;
+    // An approved removal no longer needs its empty review placeholder.
+    for (const section of [...state.sections]) {
+      if(section.fluidHidden && !section.text && state.sections.length>1 && !state.units.some(u=>u.sectionId===section.id)) {
+        state.sections=state.sections.filter(s=>s!==section);
+        for(const unit of state.units)unit.omissions=unit.omissions.filter(o=>o.sectionId!==section.id);
+      }
+    }
     return validate(state);
   }
   function rejectAll(raw) {

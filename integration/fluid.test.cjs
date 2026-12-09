@@ -1,0 +1,352 @@
+'use strict';
+
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const http = require('node:http');
+const { once } = require('node:events');
+const { chromium } = require('playwright');
+const { createServer } = require('../server.cjs');
+
+const model = 'wordshift-integration';
+const phrase = 'Campus libraries often list study rooms';
+const rewrite = 'Campus libraries often list study rooms by name while students prefer a room near their next class.';
+const draft = page => page.evaluate(() => JSON.parse(localStorage.getItem('wordshift.workspace.v1')));
+const shelf = page => page.locator('section').filter({ has: page.getByRole('textbox', { name: 'New idea' }) }).first();
+const sentence = (page, id) => page.locator('[data-sentence="' + id + '"]');
+
+async function listen(t, server) {
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  return 'http://127.0.0.1:' + server.address().port;
+}
+
+async function openPage(t, appUrl) {
+  const browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH || undefined });
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1440, height: 1080 } });
+  page.setDefaultTimeout(8000);
+  await page.goto(appUrl);
+  return page;
+}
+
+async function selectWords(page, id, words) {
+  const line = sentence(page, id);
+  await line.scrollIntoViewIfNeeded();
+  // Exercise the native drag selection on the initially unmarked sentence.
+  const [start, end] = await line.evaluate((element, words) => {
+    const text = element.firstChild;
+    const index = text.textContent.indexOf(words);
+    const range = document.createRange();
+    range.setStart(text, index);
+    range.setEnd(text, index + words.length);
+    const rects = range.getClientRects();
+    const a = rects[0], b = rects[rects.length - 1];
+    return [[a.left + 0.1, a.top + a.height / 2], [b.right - 0.1, b.top + b.height / 2]];
+  }, words);
+  await page.mouse.move(...start);
+  await page.mouse.down();
+  await page.mouse.move(...end, { steps: 10 });
+  await page.mouse.up();
+}
+
+async function startSectionDrag(page, sectionId = 'sec-1', title = 'Background') {
+  const grip = page.getByRole('slider', { name: title + ' length', exact: true });
+  await grip.scrollIntoViewIfNeeded();
+  const gripBox = await grip.boundingBox();
+  const sectionBox = await page.locator('[data-segment="' + sectionId + '"]').boundingBox();
+  const words = Number(await grip.getAttribute('aria-valuenow'));
+  const x = gripBox.x + gripBox.width / 2, y = gripBox.y + gripBox.height / 2;
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  return target => page.mouse.move(x + (target - words) * sectionBox.width / words, y, { steps: 12 });
+}
+
+test('one-click meaning protection survives squeeze preview, model rewrite, undo and workspace round trip', async t => {
+  const upstreamCalls = [];
+  let release;
+  const holdGeneration = new Promise(resolve => { release = resolve; });
+  t.after(() => release());
+  let rejectGeneration = false;
+  const upstream = http.createServer(async (req, res) => {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const body = JSON.parse(Buffer.concat(chunks));
+    const data = JSON.parse(body.messages.find(m => m.role === 'user').content);
+    upstreamCalls.push({ model: body.model, data });
+    let result;
+    if (data.checks) {
+      result = {
+        checks: data.checks.map(c => ({ index: c.index, entailed: true })),
+        wordings: data.wordings.map(w => ({ id: w.id, valid: true, issue: '' }))
+      };
+    } else {
+      await holdGeneration;
+      if (rejectGeneration) { res.writeHead(503); res.end('{}'); return; }
+      result = { sentences: [{ id: 'context', text: rewrite }] };
+    }
+    res.setHeader('Content-Type', 'application/json');
+    res.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify(result) } }] }));
+  });
+  const providerUrl = await listen(t, upstream);
+  const appUrl = await listen(t, createServer());
+  const session = await fetch(appUrl + '/api/session').then(res => res.json());
+  const connection = await fetch(appUrl + '/api/connection', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json', 'X-WordShift-Token': session.csrfToken },
+    body: JSON.stringify({ baseUrl: providerUrl + '/v1', model, apiKey: '' })
+  });
+  assert.equal(connection.status, 200);
+
+  const page = await openPage(t, appUrl);
+  await page.getByText(model + ' · ready', { exact: true }).waitFor();
+  const requests = [];
+  page.on('request', req => { if (new URL(req.url()).pathname === '/api/fluid-rewrite') requests.push(req); });
+  const original = await sentence(page, 'context').textContent();
+  await selectWords(page, 'context', phrase);
+  const menu = page.getByRole('dialog', { name: 'Selected text actions' });
+  await menu.getByRole('button', { name: 'Keep meaning', exact: true }).click();
+  await menu.waitFor({ state: 'hidden' });
+  await page.locator('[data-protections-for="context"]').waitFor();
+  const protectedDraft = await draft(page);
+
+  let move = await startSectionDrag(page);
+  await move(28);
+  assert.match(await page.locator('.readout').innerText(), /High syntactic density/);
+  assert.equal(await shelf(page).locator('[data-idea]').count(), 1);
+  await move(18);
+  await shelf(page).locator('[data-idea="screen"]').waitFor();
+  assert.equal(await sentence(page, 'screen').count(), 0);
+  assert.deepEqual(await draft(page), protectedDraft);
+  assert.equal(requests.length, 0);
+  await move(42);
+  await sentence(page, 'screen').waitFor();
+  await page.mouse.up();
+  assert.equal(requests.length, 0);
+
+  move = await startSectionDrag(page);
+  await move(18);
+  await page.mouse.up();
+  await page.getByRole('button', { name: 'Cancel rewrite' }).waitFor();
+  assert.deepEqual(await draft(page), protectedDraft);
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].headers()['x-wordshift-token'], session.csrfToken);
+  assert.deepEqual(requests[0].postDataJSON().sentences.map(s => [s.id, s.meaning]), [['context', [phrase]]]);
+  release();
+  await page.locator('[data-luna-status="done"]').waitFor();
+  assert.equal(await sentence(page, 'context').textContent(), rewrite);
+  assert.equal(upstreamCalls.length, 2);
+  assert(upstreamCalls.every(call => call.model === model));
+  assert.deepEqual(upstreamCalls[0].data.editable.map(row => row.id), ['context']);
+  assert.equal(upstreamCalls[1].data.checks[0].meaning, phrase);
+
+  await page.getByRole('button', { name: /Undo/ }).click();
+  assert.equal(await sentence(page, 'context').textContent(), original);
+  assert.equal(await sentence(page, 'screen').count(), 1);
+  assert.equal(await shelf(page).locator('[data-idea]').count(), 1);
+  rejectGeneration = true;
+  move = await startSectionDrag(page);
+  await move(18);
+  await page.mouse.up();
+  await page.locator('[data-luna-status="error"]').waitFor();
+  assert.equal(await sentence(page, 'context').textContent(), original);
+  assert.equal(await sentence(page, 'screen').count(), 1);
+  assert.equal(await shelf(page).locator('[data-idea]').count(), 1);
+  rejectGeneration = false;
+
+  move = await startSectionDrag(page);
+  await move(18);
+  await page.mouse.up();
+  await page.locator('[data-luna-status="done"]').waitFor();
+  await page.goto(appUrl + '/workspace');
+  await page.locator('#article-preview').getByText(rewrite, { exact: false }).first().waitFor();
+  await page.goto(appUrl);
+  assert.equal(await sentence(page, 'context').textContent(), rewrite);
+  assert.equal(await sentence(page, 'screen').count(), 0);
+  assert.equal(await shelf(page).locator('[data-idea="screen"]').count(), 1);
+  await page.locator('[data-protections-for="context"]').waitFor();
+
+  await selectWords(page, 'cohort', '24 students');
+  await menu.getByRole('button', { name: 'Lock sentence', exact: true }).click();
+  if (await menu.isVisible()) await menu.getByRole('button', { name: 'Close selected text actions' }).click();
+  await selectWords(page, 'task', 'four seats');
+  await menu.getByRole('button', { name: 'Keep exact words', exact: true }).click();
+  if (await menu.isVisible()) await menu.getByRole('button', { name: 'Close selected text actions' }).click();
+  const beforeDrag = requests.length;
+  move = await startSectionDrag(page, 'sec-2', 'Methods');
+  await move(0);
+  assert.equal(await sentence(page, 'cohort').getAttribute('data-verbatim'), 'true');
+  assert.equal(await sentence(page, 'task').locator('mark').textContent(), 'four seats');
+  assert.equal(await shelf(page).locator('[data-idea="cohort"],[data-idea="task"]').count(), 0);
+  await page.keyboard.press('Escape');
+  await page.mouse.up();
+  assert.equal(requests.length, beforeDrag);
+});
+
+test('offline squeeze can be cancelled, committed and reversed from the compact section grip', async t => {
+  const base = await listen(t, createServer());
+  const page = await openPage(t, base);
+  await page.locator('[data-luna-status]').getByText('Connect a model', { exact: true }).waitFor();
+  const original = await draft(page);
+  let move = await startSectionDrag(page);
+  await move(18);
+  await shelf(page).locator('[data-idea="context"]').waitFor();
+  await page.keyboard.press('Escape');
+  await page.mouse.up();
+  assert.equal(await shelf(page).locator('[data-idea]').count(), 1);
+  assert.deepEqual(await draft(page), original);
+
+  move = await startSectionDrag(page);
+  await move(18);
+  await page.mouse.up();
+  assert.equal(await shelf(page).locator('[data-idea]').count(), 2);
+  const grip = page.getByRole('slider', { name: /^Background (detail )?length$/ }).first();
+  await grip.press('ArrowRight');
+  await sentence(page, 'context').waitFor();
+  assert.equal(await shelf(page).locator('[data-idea]').count(), 1);
+});
+
+test('changing the ruler and inserting a shelf idea between sections preserve the manuscript', async t => {
+  const base = await listen(t, createServer());
+  const page = await openPage(t, base);
+  await page.locator('[data-luna-status]').getByText('Connect a model', { exact: true }).waitFor();
+  const originalLines = await page.locator('[data-sentence]').allTextContents();
+  const requests = [];
+  page.on('request', req => { if (new URL(req.url()).pathname === '/api/fluid-rewrite') requests.push(req); });
+
+  const flag = page.getByRole('button', { name: 'Adjust ruler word limit' });
+  await flag.click();
+  const budgetEditor = page.getByRole('dialog', { name: 'Edit word limit' });
+  await budgetEditor.getByLabel('Document word limit').fill('500');
+  await budgetEditor.getByRole('button', { name: 'Apply limit' }).click();
+  assert.equal((await draft(page)).budget, 500);
+  const track = await page.locator('[data-track]').boundingBox();
+  const box = await flag.boundingBox();
+  assert(box.x >= track.x - 1 && box.x + box.width <= track.x + track.width + 1, '500-word flag fits on the rescaled ruler');
+  const x = box.x + box.width / 2, y = box.y + box.height / 2;
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.locator('[data-budget-handle][data-phase="holding"] circle').waitFor();
+  await page.locator('[data-budget-handle][data-phase="dragging"]').waitFor();
+  await page.mouse.move(x - track.width / 6, y, { steps: 12 });
+  assert.equal((await draft(page)).budget, 500);
+  await page.mouse.up();
+  const resizedBudget = (await draft(page)).budget;
+  assert(resizedBudget < 500 && resizedBudget > 170);
+  assert.deepEqual(await page.locator('[data-sentence]').allTextContents(), originalLines);
+
+  const orderCard = shelf(page).locator('[data-idea="order"]');
+  await orderCard.scrollIntoViewIfNeeded();
+  const card = await orderCard.boundingBox();
+  const startX = card.x + card.width / 2, startY = card.y + card.height / 2;
+  await page.mouse.move(startX, startY);
+  await page.mouse.down();
+  await page.mouse.move(startX + 8, startY + 8, { steps: 4 });
+  const gap = page.locator('[data-insert-before="sec-3"]');
+  await gap.waitFor();
+  const gapBox = await gap.boundingBox();
+  await page.mouse.move(gapBox.x + gapBox.width / 2, gapBox.y + gapBox.height / 2, { steps: 12 });
+  await page.locator('[data-insert-before="sec-3"][data-active="true"]').waitFor();
+  await page.mouse.up();
+  await sentence(page, 'order').waitFor();
+  assert.equal(await shelf(page).locator('[data-idea="order"]').count(), 0);
+  const inserted = await draft(page);
+  assert.equal(inserted.sections.length, 5);
+  const titles = inserted.sections.map(section => section.title);
+  assert.deepEqual(titles.filter((_, i) => i !== 2), ['Background', 'Methods', 'Results', 'Conclusion']);
+  const title = titles[2];
+  await page.getByRole('button', { name: 'Section order', exact: true }).click();
+  await page.getByRole('button', { name: 'Move ' + title + ' earlier', exact: true }).click();
+  const reordered = (await draft(page)).sections.map(section => section.title);
+  assert.deepEqual(reordered, ['Background', title, 'Methods', 'Results', 'Conclusion']);
+  await page.getByRole('button', { name: /Undo/ }).click();
+  assert.deepEqual((await draft(page)).sections.map(section => section.title), titles);
+  const allLines = await page.locator('[data-sentence]').allTextContents();
+  assert.equal(allLines.length, originalLines.length + 1);
+  assert.deepEqual(allLines.filter((_, i) => i !== 4), originalLines);
+  await page.reload();
+  await sentence(page, 'order').waitFor();
+  assert.deepEqual(await page.locator('[data-sentence]').allTextContents(), allLines);
+  assert.equal((await draft(page)).budget, resizedBudget);
+  assert.deepEqual((await draft(page)).sections.map(section => section.title), titles);
+  assert.equal(requests.length, 0);
+});
+
+test('the manuscript grip locks direction and anchors an idea without locking its wording', async t => {
+  const base = await listen(t, createServer());
+  const page = await openPage(t, base);
+  await page.getByText('Connect a model', { exact: true }).first().waitFor();
+  const handle = page.locator('[data-sentence-handle="context"]');
+  const pinned = page.locator('[data-idea="context"] [title^="Solid Core"]');
+  const line = sentence(page, 'context');
+  const original = await line.textContent();
+  const initial = await draft(page);
+  const requests = [];
+  page.on('request', req => { if (new URL(req.url()).pathname === '/api/fluid-rewrite') requests.push(req); });
+
+  async function grab() {
+    await handle.scrollIntoViewIfNeeded();
+    const b = await handle.boundingBox();
+    const x = b.x + b.width / 2, y = b.y + b.height / 2;
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    return (dx, dy) => page.mouse.move(x + dx, y + dy, { steps: 5 });
+  }
+  let move = await grab();
+  await move(1, -12);
+  await page.getByText('↑ Pull farther to anchor').waitFor();
+  await move(6, -36);
+  await page.getByText('↑ Release to anchor').waitFor();
+  await page.keyboard.press('Escape');
+  await page.mouse.up();
+  assert.deepEqual(await draft(page), initial);
+  assert.equal(await pinned.count(), 0);
+
+  move = await grab();
+  await move(1, -15);
+  await move(-72, -34);
+  await page.mouse.up();
+  await pinned.waitFor();
+  assert.equal(await line.textContent(), original);
+  assert.equal(await page.getByRole('group', { name: 'Adjust one sentence' }).count(), 0);
+  await page.reload();
+  await pinned.waitFor();
+  const card = page.locator('[data-idea="context"]');
+  await card.click();
+  await page.getByRole('button', { name: /Add a longer wording/ }).click();
+  const editor = page.getByRole('dialog', { name: 'Add a longer wording' });
+  const longer = original + ' Some students also compare walking distances before booking.';
+  await editor.getByRole('textbox').fill(longer);
+  await editor.getByRole('button', { name: 'Apply longer wording' }).click();
+  assert.equal(await line.textContent(), longer);
+  move = await grab();
+  await move(-12, -1);
+  await move(-90, -64);
+  await page.mouse.up();
+  await page.waitForFunction(old => document.querySelector('[data-sentence="context"]').textContent === old, original);
+  assert.equal(await pinned.count(), 1);
+  await page.getByRole('button', { name: /Undo/ }).click();
+  assert.equal(await line.textContent(), longer);
+  await page.getByRole('button', { name: /Undo/ }).click();
+  assert.equal(await line.textContent(), original);
+  assert.equal(await pinned.count(), 1);
+
+  await card.click();
+  await page.getByRole('button', { name: 'Unpin idea' }).click();
+  assert.equal(await pinned.count(), 0);
+  await handle.press('ArrowUp');
+  await pinned.waitFor();
+  const anchoredDraft = await draft(page);
+  const squeeze = await startSectionDrag(page);
+  await squeeze(5);
+  await shelf(page).locator('[data-idea="screen"]').waitFor();
+  assert.equal(await line.count(), 1);
+  await page.keyboard.press('Escape');
+  await shelf(page).locator('[data-idea="screen"]').waitFor({state:'detached'});
+  await page.mouse.up();
+  assert.deepEqual(await draft(page),anchoredDraft);
+  await page.getByRole('button', { name: /Undo/ }).click();
+  await pinned.waitFor({ state: 'detached' });
+  assert.equal(await line.textContent(), original);
+  assert.equal(requests.length, 0);
+});

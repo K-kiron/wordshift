@@ -4,11 +4,30 @@
   "private": true,
   "description": "A local writing workspace for expanding, shortening, and reviewing text toward section word targets.",
   "license": "MIT",
-  "engines": { "node": ">=24" },
+  "engines": {
+    "node": ">=24"
+  },
   "scripts": {
     "start": "node server.cjs",
     "test": "node --test test/*.test.cjs",
     "test:demo": "node demo/model.test.cjs && node demo/diff.test.cjs && node demo/review.test.cjs && node demo/app.test.cjs",
-    "build:demo": "node demo/build.cjs"
+    "build:demo": "node demo/build.cjs",
+    "build:fluid": "node scripts/build-fluid.cjs",
+    "check:fluid": "tsc --noEmit -p tsconfig.fluid.json",
+    "prestart": "npm run build:fluid",
+    "test:ui": "node --test integration/*.test.cjs"
+  },
+  "dependencies": {
+    "lucide-react": "0.468.0",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
+  "devDependencies": {
+    "@types/react": "19.3.0",
+    "@types/react-dom": "19.3.0",
+    "esbuild": "0.25.12",
+    "playwright": "1.65.2",
+    "tailwindcss": "4.3.3",
+    "typescript": "5.9.3"
   }
 }

@@ -13,10 +13,68 @@
     return [...values];
   }
 
+  // Extended card metadata travels with project JSON, including through Review Desk decisions.
+  function fluidFields(raw) {
+    const fail = () => { throw new TypeError('Invalid manuscript card metadata.'); };
+    const text = (v, n = maxWording) => typeof v === 'string' && v.length <= n ? v : fail();
+    const validId = v => typeof v === 'string' && /^[a-zA-Z][a-zA-Z0-9_-]{0,99}$/.test(v) && !Object.hasOwn(Object.prototype, v);
+    const id = v => validId(v) ? v : fail();
+    const list = (values, read) => Array.isArray(values) && values.length <= 256 ? Array.from(values, read) : fail();
+    const map = (values, read) => {
+      if (!values || typeof values !== 'object' || Array.isArray(values) || Object.keys(values).length > 256) fail();
+      return Object.fromEntries(Object.entries(values).map(([key, value]) => [text(key), read(value)]));
+    };
+    const natural = n => Number.isSafeInteger(n) && n >= 0 && n <= 300000 ? n : fail();
+    if (!raw || typeof raw !== 'object') fail();
+    const out = {id:id(raw.id), sourceText:text(raw.sourceText)};
+    if (raw.shelfText !== undefined) out.shelfText = text(raw.shelfText);
+    if (raw.tiers) out.tiers = list(raw.tiers, t => text(t));
+    if (raw.extraWordings) out.extraWordings = list(raw.extraWordings, t => text(t));
+    if (raw.extraFacts) out.extraFacts = map(raw.extraFacts, facts => list(facts, id));
+    if (raw.authorFacts) out.authorFacts = list(raw.authorFacts, f => ({id:id(f.id), label:text(f.label, 2500),
+      tiers:list(f.tiers, natural), ...(f.authoredText ? {authoredText:text(f.authoredText)} : {})}));
+    if (raw.protection) {
+      const p = raw.protection;
+      out.protection = {facts:list(p.facts || [], id), phrases:list(p.phrases || [], t => text(t)), exact:text(p.exact || ''),
+        reference:text(p.reference || ''), referenceFacts:list(p.referenceFacts || [], id)};
+      if (p.phraseCounts) out.protection.phraseCounts = map(p.phraseCounts, natural);
+      if (p.phraseEdges) out.protection.phraseEdges = map(p.phraseEdges, e => ['start','end','whole'].includes(e) ? e : fail());
+    }
+    if (raw.squeezedFrom) out.squeezedFrom = {sectionId:id(raw.squeezedFrom.sectionId),
+      index:natural(raw.squeezedFrom.index), restoreAt:natural(raw.squeezedFrom.restoreAt),
+      ...(raw.squeezedFrom.text !== undefined ? {text:text(raw.squeezedFrom.text)} : {})};
+    if (raw.position !== undefined) out.position = natural(raw.position);
+    if (raw.priority !== undefined) out.priority = natural(raw.priority);
+    if (raw.originSectionKey) out.originSectionKey = id(raw.originSectionKey);
+    if (raw.lastSectionKey) out.lastSectionKey = id(raw.lastSectionKey);
+    return out;
+  }
+
+  function protectedWordsMatch(unit, wording) {
+    const p = unit.fluid?.protection;
+    return (p?.phrases || []).every(phrase => {
+      const edge = p.phraseEdges?.[phrase];
+      return wording.split(phrase).length-1 >= (p.phraseCounts?.[phrase] || 1) &&
+        (edge !== 'whole' || wording === phrase) && (edge !== 'start' || wording.startsWith(phrase)) &&
+        (edge !== 'end' || wording.endsWith(phrase));
+    });
+  }
+  function knownMeaning(unit, wording) {
+    const meta = unit.fluid, p = meta?.protection;
+    if (!p?.facts?.length) return true;
+    const confirmed = new Set([...(Object.hasOwn(meta.extraFacts || {},wording) ? meta.extraFacts[wording] : []),...(wording===p.reference ? p.referenceFacts : [])]);
+    for (const f of meta.authorFacts || []) {
+      if (f.authoredText===wording || (!f.authoredText && f.tiers.some(t => meta.tiers?.[t]===wording))) confirmed.add(f.id);
+    }
+    return p.facts.every(id => confirmed.has(id));
+  }
+
   function validateUnits(raw, sectionIds) {
     if (raw === undefined) return [];
     if (!Array.isArray(raw) || raw.length > maxCards) throw new RangeError('The canvas can hold up to 200 content units.');
     const ids = new Set();
+    let fluidTotal = 0;
+    const fluidIds = new Set();
     let total = 0, anchorTotal = 0, beforeTotal = 0;
     return Array.from(raw, unit => {
       if (!unit || typeof unit.id !== 'string' || !/^unit-[1-9]\d{0,8}$/.test(unit.id) || ids.has(unit.id)) {
@@ -50,6 +108,14 @@
       for (const text of [keepPhrase, ...variants, ...coverageNotes, ...omissions.map(entry => entry.text)]) total += text.length;
       if (total > maxTotal) throw new RangeError('All content units together can hold up to 300000 characters.');
       const result = { id: unit.id, sectionId: unit.sectionId, priority: unit.priority, locked, keepPhrase, level: unit.level, variants, coverageNotes, omissions };
+      if (unit.fluid !== undefined) {
+        result.fluid = fluidFields(unit.fluid);
+        fluidTotal += JSON.stringify(result.fluid).length;
+        if (fluidTotal > 2400000) throw new RangeError('Manuscript history exceeds the project size limit.');
+      }
+      const manuscriptId = result.fluid?.id ?? result.id;
+      if (fluidIds.has(manuscriptId)) throw new RangeError('Manuscript card IDs must be unique.');
+      fluidIds.add(manuscriptId);
       if (unit.solid !== undefined && typeof unit.solid !== 'boolean') throw new TypeError('The solid core setting must be boolean.');
       if (unit.solid && unit.sectionId !== null) result.solid = true;
       if (unit.label !== undefined) {
@@ -294,6 +360,8 @@
         if (!['inventory', 'present', 'omitted'].includes(initial[unit.id].status)) throw new RangeError('Reconnect this content unit to its current wording before changing it.');
         const old = initial[unit.id].text;
         const wording = level === unit.level && old ? old : unit.variants[level];
+        if (!protectedWordsMatch(unit,wording)) throw new RangeError('This wording changes a protected phrase.');
+        if (wording !== old && !knownMeaning(unit,wording)) throw new RangeError('Choose a wording confirmed to retain the protected meaning.');
         if (source && !omitted) {
           const text = texts.get(source), found = match(text, old, source, unit.level);
           if (!found || found.status !== 'present') throw new RangeError('The content units overlap or their wording changed. Rebuild this exchange.');
@@ -372,8 +440,13 @@
               (section.lockedCards ??= []).push({ id: unit.id, source: unit.variants[unit.level], wording: found.text });
             }
           }
-          else section.cards.push({ id: unit.id, wording: found.status === 'present' ? found.text : '',
-            source: unit.variants[unit.level], priority: unit.priority, keepPhrase: unit.keepPhrase });
+          else {
+            const p = unit.fluid?.protection;
+            const meanings = (p?.facts || []).map(id => unit.fluid.authorFacts?.find(f=>f.id===id)?.label).filter(Boolean);
+            const required = meanings.join(' ');
+            const source = required ? [required, ...(p.phrases || []).filter(q=>!required.includes(q))].join(' ') : unit.variants[unit.level];
+            section.cards.push({id:unit.id,wording:found.status==='present'?found.text:'',source,priority:unit.priority,keepPhrase:unit.keepPhrase});
+          }
           // Reject a previously considered richer wording when it is absent from the reviewed
           // section. Existing unrelated prose must never become forbidden by shrinking a card.
           for (const richer of unit.variants.slice(unit.level + 1)) {
@@ -389,7 +462,7 @@
     return { unitCoverages, unitCoverage, addUnit, updateUnit, removeUnit, reconcileUnit, previewContent, applyContent, contentConstraints };
   }
 
-  const api = { validateUnits, buildApi };
+  const api = { validateUnits, buildApi, protectedWordsMatch, knownMeaning };
   root.WordShiftContent = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
 })(typeof globalThis !== 'undefined' ? globalThis : window);

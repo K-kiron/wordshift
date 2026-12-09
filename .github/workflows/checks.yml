@@ -18,10 +18,19 @@ jobs:
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: '24'
+      - name: Install and build the manuscript editor
+        run: |
+          npm ci
+          npm run check:fluid
+          npm run build:fluid
       - name: Test workspace and frozen demo
         run: |
           npm test
           npm run test:demo
+      - name: Exercise manuscript gestures in Chromium
+        run: |
+          npx playwright install --with-deps chromium
+          npm run test:ui
       - name: Verify frozen standalone build
         run: |
           npm run build:demo

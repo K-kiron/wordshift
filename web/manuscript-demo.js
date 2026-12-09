@@ -117,17 +117,28 @@
   ];
 
   const title = 'Rural Stroke MRI Triage (fictional grant)';
+  function grantDelayRules(tiers) {
+    const alternatives = [
+      'Stroke scans face delays.',
+      'Acute stroke MRI reviews are delayed two weeks.',
+      'Radiology teams face MRI delays as more patients with acute stroke need specialist review.'
+    ];
+    return {id:'grant-delay',sourceText:tiers[3],tiers,extraWordings:alternatives,
+      authorFacts:[{id:'delay',label:'Acute stroke MRI delays last 14 days.',tiers:[0,1,2,3]}],
+      extraFacts:{[alternatives[1]]:['delay']}};
+  }
   function create(D) {
     const units = [];
 
     function addCard(card, sectionId, level) {
+      const fluid = card === sections[0].cards[0] ? grantDelayRules(card.variants) : undefined;
       units.push({
         id: `unit-${units.length + 1}`,
         label: card.label,
         sectionId,
         priority: card.priority || 'flexible',
         level,
-        variants: card.variants
+        ...(fluid ? {fluid} : {}), variants: card.variants
       });
     }
 

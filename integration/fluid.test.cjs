@@ -33,10 +33,10 @@ async function connectProvider(appUrl, providerUrl) {
   return session;
 }
 
-async function openPage(t, appUrl) {
+async function openPage(t, appUrl, viewport = { width: 1440, height: 1080 }) {
   const browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH || undefined });
   t.after(() => browser.close());
-  const page = await browser.newPage({ viewport: { width: 1440, height: 1080 } });
+  const page = await browser.newPage({ viewport });
   page.setDefaultTimeout(8000);
   await page.goto(appUrl);
   return page;
@@ -72,18 +72,6 @@ async function startSectionDrag(page, sectionId = 'sec-1', title = 'Background')
   await page.mouse.move(x, y);
   await page.mouse.down();
   return target => page.mouse.move(x + (target - words) * sectionBox.width / words, y, { steps: 12 });
-}
-
-async function dragBlock(page, block, destination) {
-  await block.scrollIntoViewIfNeeded();
-  const from = await block.boundingBox();
-  const x = from.x + from.width / 2, y = from.y + from.height / 2;
-  await page.mouse.move(x, y);
-  await page.mouse.down();
-  await page.mouse.move(x + 8, y + 4, { steps: 3 });
-  const to = await destination.boundingBox();
-  await page.mouse.move(to.x + to.width / 2, to.y + to.height / 2, { steps: 12 });
-  await page.mouse.up();
 }
 
 test('one-click meaning protection survives squeeze preview, model rewrite, undo and workspace round trip', async t => {
@@ -230,7 +218,8 @@ test('offline squeeze can be cancelled, committed and reversed from the compact 
 });
 
 test('moving cards keeps pin state and records the last actual section on the shelf', async t => {
-  const page = await openPage(t, await listen(t, createServer()));
+  // Opening the card inspector can leave the shelf above the viewport.
+  const page = await openPage(t, await listen(t, createServer()), { width: 1280, height: 720 });
   await page.getByText('Examples', { exact: true }).click();
   page.once('dialog', prompt => prompt.accept());
   await page.getByRole('button', { name: /MRI grant/ }).click();
@@ -243,30 +232,30 @@ test('moving cards keeps pin state and records the last actual section on the sh
   const pin = '[title^="Solid Core"]';
   const visibleCard = page.getByRole('button', { name: 'Inspect Open-source toolkit for 12 rural hospitals', exact: true });
 
-  await dragBlock(page, onShelf, validation);
-  await inValidation.waitFor();
+  await onShelf.dragTo(validation, { steps: 12 });
+  await inValidation.waitFor({ state: 'attached' });
   assert.equal(await inValidation.locator(pin).count(), 0);
   const before = await draft(page);
-  await dragBlock(page, inValidation, validation);
+  await visibleCard.dragTo(validation, { steps: 12 });
   assert.deepEqual(await draft(page), before);
-  await dragBlock(page, inValidation, shelf(page));
+  await visibleCard.dragTo(shelf(page), { steps: 12 });
   assert.match(await onShelf.innerText(), /moved from Validation/i);
   await page.reload();
   assert.match(await onShelf.innerText(), /moved from Validation/i);
 
-  await dragBlock(page, onShelf, validation);
+  await onShelf.dragTo(validation, { steps: 12 });
   await shelf(page).getByText('Displaced from Validation', { exact: true }).first().waitFor();
   await visibleCard.click();
   await page.getByRole('button', { name: 'Protect idea' }).click();
   await inValidation.locator(pin).waitFor({ state: 'attached' });
-  await dragBlock(page, visibleCard, method);
+  await visibleCard.dragTo(method, { steps: 12 });
   await inMethod.locator(pin).waitFor({ state: 'attached' });
-  await dragBlock(page, visibleCard, shelf(page));
+  await visibleCard.dragTo(shelf(page), { steps: 12 });
   assert.match(await onShelf.innerText(), /moved from Graph Method/i);
   assert.equal((await draft(page)).units.find(unit => unit.id === 'unit-9').solid, true);
   await page.reload();
   assert.match(await onShelf.innerText(), /moved from Graph Method/i);
-  await dragBlock(page, onShelf, method);
+  await onShelf.dragTo(method, { steps: 12 });
   await inMethod.locator(pin).waitFor({ state: 'attached' });
 });
 

@@ -1,0 +1,248 @@
+.fusion-workspace {
+  --paper-ink: #151618;
+  --paper-muted: #525d6e;
+  --reading-face: Georgia, Cambria, "Times New Roman", serif;
+  --interface-face: "Segoe UI", Arial, sans-serif;
+  background: #b2b8c5;
+  color: var(--paper-ink);
+  font-family: var(--interface-face);
+}
+
+.ws-wordmark {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  white-space: nowrap;
+  font: 650 clamp(18px, 1.33vw, 21px)/1 "Segoe UI", Arial, sans-serif;
+  letter-spacing: -.035em;
+  color: #14171d;
+}
+.ws-wordmark svg { display: block; flex: none; }
+.fusion-workspace .ms-toolbar {
+  color: #191b21;
+  background: linear-gradient(100deg, #e6e8ed, #f4f5f8);
+  border-bottom: 1px solid #abb2bf;
+  z-index: 50;
+}
+.fusion-workspace .ms-toolbar-inner {
+  display: grid;
+  grid-template-columns: minmax(max-content, 1fr) auto auto;
+  align-items: center;
+  max-width: none;
+  min-height: 52px;
+  padding: 0 clamp(12px, 1.35vw, 22px);
+  gap: 8px;
+}
+.ms-toolbar-start, .ms-word-tools, .ms-mode { display: flex; align-items: center; }
+.ms-toolbar-start { gap: clamp(12px, 1.5vw, 23px); }
+.ms-mode {
+  gap: 2px;
+  padding: 2px;
+  background: #e1e5ec;
+  border: 1px solid #bdc4ce;
+  border-radius: 5px;
+}
+.ms-mode button {
+  padding: 3px 10px;
+  border: 1px solid transparent;
+  border-radius: 3px;
+  color: #465061;
+  font: 500 13px/1.5 var(--interface-face);
+  white-space: nowrap;
+}
+.ms-mode button[aria-pressed=true] {
+  background: #fff;
+  border-color: #b0bac9;
+  color: #203b60;
+  box-shadow: 0 1px 2px #203b6010;
+}
+.ms-mode button:enabled:hover:not([aria-pressed=true]) { background: #eff1f5; color: #1c2e47; }
+.ms-mode button:enabled { cursor: pointer; }
+.ms-word-tools { justify-self: end; gap: 5px; white-space: nowrap; }
+.fusion-workspace .ms-budget {
+  padding-inline: 7px;
+  min-height: 32px;
+  border-radius: 3px;
+  color: #24272a;
+  font-size: clamp(14px, 1.07vw, 17px);
+  gap: 5px;
+}
+.fusion-workspace .ms-budget strong { color: inherit; font-weight: 600; }
+.fusion-workspace .ms-budget[data-over=true] { color: #aa313a; }
+.fusion-workspace .ms-budget:enabled { cursor: pointer; }
+.fusion-preview-count { color: #4a5260; }
+.ms-copy-wrap { position: relative; }
+.ms-copy {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-height: 30px;
+  padding: 2px 5px;
+  font: 500 13px/1.45 var(--interface-face);
+  color: #284264;
+  border-radius: 3px;
+}
+.ms-copy:enabled { cursor: pointer; }
+.ms-copy:enabled:hover { background: #e3e8ef; }
+.ms-copy[data-state=copied] { color: #286443; }
+.ms-copy .ms-generating { animation: wordshift-turn 1.3s linear infinite; }
+.ms-copy-status:not(:empty) {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 1;
+  color: #244733;
+  padding: 4px 9px;
+  border-radius: 4px;
+  border: 1px solid #a4b6ab;
+  background: #fff;
+  box-shadow: 0 2px 5px #182f3721;
+  white-space: nowrap;
+  font: 500 12px/1.4 var(--interface-face);
+}
+.ms-copy-status[data-state=error]:not(:empty) { color: #852d30; border-color: #c3a3a4; }
+.fusion-workspace .ms-toolbar :is(button, summary):focus-visible {
+  outline: 2px solid #1b5ca8;
+  outline-offset: 1px;
+}
+.fusion-workspace .ms-commands {
+  justify-self: end;
+  gap: 0;
+  color: #24272a;
+  font-family: var(--interface-face);
+  font-size: clamp(13px, .98vw, 16px);
+}
+.fusion-workspace .ms-commands > * + * { border-left: 1px solid #bac0ca; }
+.fusion-workspace :is(.ms-model, .ms-action, .ms-doc-menu summary) {
+  min-height: 30px;
+  border-radius: 0;
+  padding: 2px clamp(5px, .63vw, 11px);
+  font-size: inherit;
+}
+.fusion-workspace .ms-doc-menu summary { padding-right: 4px; }
+.fusion-workspace .ms-model { max-width: 11em; }
+.fusion-workspace .ms-doc-items { right: 0; left: auto; max-width: calc(100vw - 20px); }
+.fusion-workspace .ms-model span { overflow: hidden; text-overflow: ellipsis; }
+.fusion-workspace .ms-model .fusion-chevron { display: block; }
+.fusion-workspace .ms-commands .fusion-compact-icon { display: block; flex-shrink: 0; stroke-width: 1.55; }
+.fusion-workspace .ms-doc-items button { font-size: 13px; }
+
+.fusion-workspace .fusion-desk {
+  width: 100%;
+  max-width: none;
+  padding: 0 0 48px;
+  gap: 0;
+}
+.fusion-workspace .fusion-paper {
+  box-sizing: border-box;
+  width: min(calc(100% - 48px), clamp(760px, 70vw, 1080px));
+  margin: clamp(16px, 1.4vw, 22px) auto 0;
+  padding: clamp(28px, 3.25vw, 50px) clamp(32px, 4.1vw, 64px) clamp(42px, 5vw, 72px);
+  background: #fff;
+  border: 1px solid #89909d;
+  border-radius: 1px;
+  box-shadow: 0 2px 7px #29303e20;
+}
+.fusion-paper .fusion-paper-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  column-gap: 1em;
+  row-gap: .5em;
+  margin-bottom: clamp(22px, 2vw, 32px);
+}
+.fusion-paper-header h1 {
+  color: var(--paper-ink);
+  font: bold clamp(26px, 2.7vw, 41px)/1.12 var(--reading-face);
+  letter-spacing: -.026em;
+  overflow-wrap: anywhere;
+}
+.fusion-paper .review-trigger {
+  color: #4b5865;
+  font: 500 12px/1.4 var(--interface-face);
+  text-underline-offset: 3px;
+}
+.fusion-paper [data-manuscript-section] {
+  padding: 0;
+  border: none;
+  margin: 0;
+}
+.fusion-paper [data-manuscript-section] + [data-manuscript-section] {
+  margin-top: clamp(17px, 1.75vw, 27px);
+}
+.fusion-paper .fusion-prose-title {
+  color: var(--paper-ink);
+  font: bold clamp(20px, 1.85vw, 29px)/1.22 var(--reading-face);
+  letter-spacing: -.016em;
+  text-transform: none;
+}
+.fusion-paper [data-for-section] {
+  color: var(--paper-muted);
+  font: clamp(12px, .96vw, 15px)/1.4 var(--interface-face);
+  font-variant-numeric: tabular-nums;
+}
+.fusion-paper [data-prose-feedback=preview] { color: #2f5172; }
+.fusion-paper .fusion-prose {
+  color: var(--paper-ink);
+  font: normal clamp(17px, 1.56vw, 24px)/1.38 var(--reading-face);
+  overflow-wrap: anywhere;
+}
+.fusion-prose [data-sentence] { padding: 0; margin: 0; }
+.fusion-prose .sentence-handle {
+  margin: 0 0 0 2px;
+  width: 1.22em;
+  color: #596371;
+  background: #f1f1ed;
+}
+.fusion-prose [data-preview-cut] { text-decoration-thickness: 1px; }
+.fusion-prose [data-preview-cut]::before { color: #8a2628; background: #fce3e2; border-radius: 2px; }
+.fusion-prose [data-preview-add] { color: #18381c; background: #e0f3df; text-decoration: underline solid #43824c; text-underline-offset: 3px; border-radius: 2px; }
+
+@media (hover: hover) {
+  .fusion-prose .sentence-handle { opacity: 0; }
+  .fusion-prose .sentence-with-handle:is(:hover,:focus-within) .sentence-handle { opacity: 1; }
+}
+
+@media (max-width: 960px) {
+  .fusion-workspace .ms-toolbar-inner { gap: 6px; }
+  .fusion-workspace .ms-commands .fusion-compact-icon { display: block; }
+  .fusion-workspace .ms-commands .fusion-chevron,
+  .fusion-workspace .ms-commands :is(.ms-model, .ms-action, .ms-doc-menu summary) > span { display: none; }
+  .fusion-workspace :is(.ms-model, .ms-action, .ms-doc-menu summary) { min-width: 32px; justify-content: center; }
+  .fusion-workspace .ms-model[data-generating] strong { font-size: 11px; }
+}
+@media (max-width: 730px) {
+  .fusion-workspace .ms-toolbar-inner {
+    grid-template-columns: 1fr auto;
+    grid-template-areas: 'identity commands' 'mode words';
+    column-gap: 6px;
+    row-gap: 5px;
+    padding: 5px 10px 7px;
+  }
+  .ms-toolbar-start { display: contents; }
+  .fusion-workspace .ms-identity { grid-area: identity; }
+  .ms-mode { grid-area: mode; justify-self: start; }
+  .ms-word-tools { grid-area: words; justify-self: end; gap: 2px; }
+  .fusion-workspace .ms-commands { grid-area: commands; }
+  .ms-copy-status:not(:empty) { left: auto; right: 0; transform: none; }
+  .fusion-workspace .ms-commands :is(.ms-model, .ms-action, .ms-doc-menu summary) { min-width: 37px; min-height: 34px; }
+  .ms-copy span { display: none; }
+  .ms-copy { min-width: 32px; }
+  .fusion-preview-count { display: none; }
+}
+@media (max-width: 755px) {
+  .fusion-workspace .fusion-paper { width: calc(100% - 24px); padding: 25px clamp(18px, 5vw, 32px) 40px; }
+}
+@media (max-width: 470px) {
+  .ws-wordmark { gap: 5px; font-size: 16px; }
+  .ws-wordmark svg { width: 18px; height: 22px; }
+  .ms-mode button { padding-inline: 7px; font-size: 12px; }
+  .fusion-workspace .ms-budget { gap: 3px; font-size: 13px; padding-inline: 4px; }
+  .fusion-workspace :is(.ms-action, .ms-model, .ms-doc-menu summary) { padding-inline: 5px; }
+  .fusion-workspace .ms-model[data-generating] strong { display: none; }
+}
+@media (max-width: 365px) { .ms-word-unit { display: none; } }
+@media (prefers-reduced-motion: reduce) { .ms-copy .ms-generating { animation: none; } }

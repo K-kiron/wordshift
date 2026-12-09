@@ -29,12 +29,35 @@
   function create() {
     return { version: 1, title: 'Untitled document', instructions: '', budget: 500, mode: 'fixed', sections: [{ id: 'section-1', title: 'Draft', text: '', target: 500, locked: false, kept: false }], draft: null, shelf: [], units: [] };
   }
+  function paperLayout(layout) {
+    object(layout);
+    const rows = Object.entries(layout);
+    let length = 0;
+    return Object.fromEntries(rows.map(([id, item]) => {
+      object(item);
+      if (!/^[a-zA-Z][a-zA-Z0-9_-]{0,99}$/.test(id) || Object.hasOwn(Object.prototype, id) ||
+          !['left','center'].includes(item.align)) throw new TypeError('Invalid paper layout.');
+      const source = string(item.source, 'Paper text', LIMITS.characters);
+      length += source.length;
+      if (length > LIMITS.characters + LIMITS.sections * 120 || !Array.isArray(item.marks)) throw new RangeError('Invalid paper formatting.');
+      let last = 0;
+      const marks = item.marks.map(run => {
+        const start = integer(run.start, 'Format start', last, source.length);
+        const end = integer(run.end, 'Format end', start + 1, source.length);
+        last = end;
+        return {start,end,bold:run.bold === true,italic:run.italic === true};
+      });
+      return [id,{source,align:item.align,group:integer(item.group,'Paragraph',0,LIMITS.characters),
+        section:string(item.section,'Section ID',40),marks}];
+    }));
+  }
   function validate(raw) {
     object(raw);
     if (raw.version !== 1) throw new TypeError('Unsupported document version.');
     if (raw.mode !== 'fixed' && raw.mode !== 'free') throw new TypeError('Mode must be fixed or free.');
     const state = { version: 1, title: string(raw.title, 'Title', 120), instructions: string(raw.instructions, 'Instructions', 4000), budget: integer(raw.budget, 'Total target', 0, LIMITS.budget), mode: raw.mode, sections: [], draft: null, shelf: [] };
     if (!Array.isArray(raw.sections) || !raw.sections.length || raw.sections.length > LIMITS.sections) throw new RangeError('A document needs 1–12 sections.');
+    if (raw.paperLayout) state.paperLayout = paperLayout(raw.paperLayout);
     const ids = new Set();
     state.sections = raw.sections.map(section => {
       object(section);

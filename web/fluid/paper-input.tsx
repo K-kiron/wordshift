@@ -2,12 +2,13 @@ import React, {useEffect, useLayoutEffect, useRef, useState} from 'react';
 import {AlignCenter, AlignLeft, Bold, Italic, Undo2} from 'lucide-react';
 import {countWords, createInitialCatalog, createInitialSections} from './model';
 import {WordShiftBrand} from './wordshift-brand';
+import {ConnectionDialog} from './document-tools';
 
 type Mark = {start:number; end:number; bold:boolean; italic:boolean};
 export type PaperBlock = {kind:'body'|'heading'; align:'left'|'center'; text:string; marks:Mark[]};
 export type PaperDraft = {title:string; limit:number; blocks:PaperBlock[]; studySample?:boolean};
 type Props = {onBuild:(draft:PaperDraft,useModel:boolean)=>void; busy:boolean; error:string; hasSaved:boolean;
-  model:string; onCancel:()=>void; onResume:()=>void};
+  model:string; onModelChange:(model:string)=>void; onCancel:()=>void; onResume:()=>void};
 const draftKey = 'wordshift.paper-input.v1';
 const emptyDraft = ():PaperDraft => ({title:'', limit:150, blocks:[]});
 const bodyBlock = (text:string):PaperBlock => ({kind:'body', align:'left', text, marks:[]});
@@ -83,7 +84,7 @@ function paragraph(block:PaperBlock) {
   return p;
 }
 
-export function PaperInput({onBuild,busy,error,hasSaved,onResume,onCancel,model}:Props) {
+export function PaperInput({onBuild,busy,error,hasSaved,onResume,onCancel,model,onModelChange}:Props) {
   const [initial] = useState(readDraft);
   const [title, setTitle] = useState(initial.title);
   const [limit, setLimit] = useState(String(initial.limit));
@@ -92,6 +93,7 @@ export function PaperInput({onBuild,busy,error,hasSaved,onResume,onCancel,model}
   const [reading, setReading] = useState(false);
   const [studySample, setStudySample] = useState(!!initial.studySample);
   const [useModel,setUseModel] = useState(true);
+  const [settings,setSettings] = useState(false);
   const [format, setFormat] = useState({kind:'body',bold:false,italic:false,center:false});
   const editor = useRef<HTMLDivElement>(null), file = useRef<HTMLInputElement>(null);
   const titleField = useRef<HTMLInputElement>(null), lastWriter = useRef<'title'|'body'>('body');
@@ -230,13 +232,14 @@ export function PaperInput({onBuild,busy,error,hasSaved,onResume,onCancel,model}
       <i aria-hidden="true"/>
       {toolbarButton('Undo','undo',<><Undo2 size={16}/><span>Undo</span></>)}
     </div>
-    <div className="paper-naming">
+    {(words > 0 || busy) && <div className="paper-naming">
       {busy ? <><span role="status">Naming untitled paragraphs{model?' with '+model:''}…</span>
         <button type="button" onClick={()=>build(false)}>Use paragraph labels now</button>
         <button type="button" onClick={onCancel}>Cancel import</button></> :
-        <label><input type="checkbox" checked={useModel} onChange={e=>setUseModel(e.target.checked)}/>
-          Send untitled paragraphs to {model || 'a connected model'} for section titles</label>}
-    </div>
+        <><label><input type="checkbox" checked={useModel} onChange={e=>setUseModel(e.target.checked)}/>
+          Send untitled paragraphs to {model || 'a connected model'} for section titles</label>
+          <button type="button" onClick={()=>setSettings(true)}>{model ? 'Model settings' : 'Connect a model'}</button></>}
+    </div>}
     <article data-paper-intake="" className="intake-page">
       <input ref={titleField} aria-label="Manuscript title" className="intake-title" maxLength={120} placeholder="Untitled manuscript"
         value={title} onChange={e=>{editRevision.current++; setTitle(e.target.value);}} disabled={locked}
@@ -255,5 +258,7 @@ export function PaperInput({onBuild,busy,error,hasSaved,onResume,onCancel,model}
       </footer>
     </article>
     {status&&<p role="alert" className="intake-alert">{status}</p>}
+    {settings && <ConnectionDialog onClose={()=>setSettings(false)}
+      onConnection={value=>onModelChange(value.configured ? value.model : '')}/>}
   </main>;
 }

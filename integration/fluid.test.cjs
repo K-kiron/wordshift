@@ -218,6 +218,7 @@ test('one-click meaning protection survives squeeze preview, model rewrite, undo
   // Reopen the saved draft independently so the original tab can also exercise Undo.
   const reopened = await page.context().newPage();
   await reopened.goto(appUrl);
+  await reopened.getByRole('button', { name: 'Resume manuscript' }).click();
   assert.match(await shelf(reopened).locator('[data-idea="screen"]').innerText(), /squeezed out of Background/i);
   assert.equal(await sentence(reopened, 'context').textContent(), previewText);
   assert.deepEqual(await draft(reopened), await draft(page));
@@ -233,7 +234,7 @@ test('one-click meaning protection survives squeeze preview, model rewrite, undo
   await page.locator('[data-luna-status="done"]').waitFor();
   await page.goto(appUrl + '/workspace');
   await page.locator('#article-preview').getByText(rewrite, { exact: false }).first().waitFor();
-  await page.goto(appUrl);
+  await page.getByRole('link', { name: 'Fluid manuscript', exact: true }).click();
   assert.equal(await sentence(page, 'context').textContent(), rewrite);
   assert.equal(await sentence(page, 'screen').count(), 0);
   assert.equal(await shelf(page).locator('[data-idea="screen"]').count(), 1);

@@ -97,8 +97,7 @@ export function ManuscriptToolbar({mode, onMode, onCopy, title, words, limit, co
           }} onBlur={e=>{if(e.relatedTarget && !e.currentTarget.contains(e.relatedTarget as Node)) closeMenu()} }>
             <summary role="button" title="Document tools" aria-label="Document tools"><FileText className="fusion-compact-icon" size={19} aria-hidden="true"/><span>Document</span><ChevronDown className="fusion-chevron" size={13} aria-hidden="true"/></summary>
             <div className="ms-doc-items">
-              <button onClick={()=>{closeMenu();window.location.assign('/import')}}>Import form response…</button>
-              <button onClick={()=>{closeMenu();window.location.assign('/import?view=paper')}}>New writing page…</button>
+              <button onClick={()=>{closeMenu();window.location.assign('/')}}>New writing page…</button>
               <button onClick={()=>{closeMenu();openTool('import')}}>Import manuscript…</button>
               <button onClick={()=>{closeMenu();openTool('export')}}>Export manuscript…</button>
               <div className="ms-menu-group">Examples</div>

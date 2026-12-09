@@ -1,6 +1,6 @@
 # WordShift
 
-WordShift is a local manuscript editor for deciding which ideas earn space under a word limit. On your first visit, paste a form response or import a UTF-8 text file and enter the form’s word limit. You can also load a 170-word sample. Later visits resume your saved manuscript.
+WordShift is a local manuscript editor for deciding which ideas earn space under a word limit. The homepage opens directly on editable manuscript paper. Type or paste a response, import a UTF-8 text file, or try the 170-word sample. If you have a saved manuscript, **Resume manuscript** reopens it in the section editor.
 
 ## Run locally
 
@@ -17,8 +17,8 @@ Click the model name or **Connect a model** to open settings over the manuscript
 
 ## Edit in the manuscript
 
-- **Write on paper.** Choose **Write on manuscript paper** on the import form to paste, type, or import a text file. Set the limit and select **Build section bar**. In the editor, **Write** lets you edit sentences directly and **Adjust length** returns to the bar. **Copy text** copies the working prose for pasting back into a form.
-- **Import a form response.** Open `/import` to start another response. Separate untitled paragraphs with blank lines. WordShift keeps supplied headings and asks the connected model to name the remaining sections when you open the editor. Supplied wording and section order carry into the bar. If the model is unavailable, you can still import with numbered paragraph labels.
+- **Build the section bar.** Open the homepage or `/import` to write on paper. Use **Import .txt** to load a file. Set **Limit** to the form’s word limit and select **Build section bar**. WordShift keeps your wording, paragraph order and supplied headings. For untitled paragraphs, you can ask a connected model for titles or use numbered labels.
+- **Edit and copy.** In the section editor, **Write** lets you edit sentences directly and **Adjust length** returns to the bar. **Copy text** copies the working prose for pasting back into a form.
 
 - **Protect a passage.** Select text in the manuscript and click **Keep meaning** to protect the selection in one action. **Specify a different meaning…** lets you pick a fact or describe one explicitly. **Keep exact words** preserves the selected wording. **Lock sentence** keeps the entire sentence verbatim. Selection can span sentences. The labels next to a sentence show its active rules and let you release them individually.
 - **Resize a sentence.** Drag its ↔ handle horizontally or use the length control. While dragging, the manuscript previews the nearest permitted saved wording. Open **Compare saved wordings** to see eligible versions or use the shortest saved wording. Pull the same handle upward to anchor the idea in its section. With a connected model, releasing the handle requests a rewrite for that sentence. The other sentences keep their wording. Independent model review checks protected meaning. Local checks enforce exact words and sentence locks. Rewrites within the target range are applied automatically. When a verified alternative falls outside it, you can compare it with the current wording and choose whether to use it. If no usable rewrite is available, the status shows your target, the closest measurable candidate, and the reason.

@@ -12,7 +12,7 @@ async function build() {
   await fs.mkdir(out, { recursive: true });
   const theme = await fs.readFile(require.resolve('tailwindcss/theme.css'), 'utf8');
   const preflight = await fs.readFile(require.resolve('tailwindcss/preflight.css'), 'utf8');
-  const styles = await Promise.all(['manuscript.css', 'fusion-paper.css', 'fusion-bar.css', 'fusion-bubble.css', 'paper-input.css', 'form-import.css', 'write-mode.css'].map(name => fs.readFile(path.join(sourceDir, name), 'utf8')));
+  const styles = await Promise.all(['manuscript.css', 'fusion-paper.css', 'fusion-bar.css', 'fusion-bubble.css', 'paper-input.css', 'write-mode.css'].map(name => fs.readFile(path.join(sourceDir, name), 'utf8')));
   const compiler = await tailwind.compile('@layer theme, base, utilities; @layer theme {' + theme +
     '} @layer base {' + preflight + '} @tailwind utilities;');
   const files = (await fs.readdir(sourceDir)).filter(file => /\.tsx?$/.test(file));

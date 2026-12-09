@@ -96,7 +96,7 @@ export function PaperImport({saved}: {saved:string|null}) {
     };
   },[session,moving]);
 
-  if(!session) return <PaperInput onBuild={build} onCancel={cancel} model={model} busy={busy} error={error} hasSaved={saved!==null}
+  if(!session) return <PaperInput onBuild={build} onCancel={cancel} model={model} onModelChange={setModel} busy={busy} error={error} hasSaved={saved!==null}
     onResume={()=>location.assign('/editor')}/>;
   return <div ref={surface} data-paper-transition={moving?'':undefined}>
     <Manuscript session={session}/>

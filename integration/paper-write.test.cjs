@@ -22,7 +22,7 @@ test('a paper import opens in Adjust length and explicit Write edits survive cop
   const last = 'A map shows which rooms are nearby.';
   const edited = 'Readers compare room names and floor numbers on a phone.';
   await page.goto(origin + '/import');
-  await page.getByRole('link', { name: 'Write on manuscript paper' }).click();
+  await page.getByRole('textbox', { name: 'Manuscript text' }).waitFor();
   await page.locator('input[type="file"]').setInputFiles({
     name: 'Room comparison.txt', mimeType: 'text/plain', buffer: Buffer.from(first + '\n\n' + last)
   });

@@ -1,19 +1,21 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { BookOpen, ChevronDown, FileText, Pencil, Settings2, Undo2 } from 'lucide-react';
+import { BookOpen, ChevronDown, FileText, LoaderCircle, Pencil, Settings2, Undo2 } from 'lucide-react';
 import { EditorDialog } from './editors';
 
 type Props = {
-  title: string; words: number; limit: number; connection: string;
+  title: string; words: number; limit: number; connection: string; generating:number;
   dragging: boolean; canUndo: boolean; openBudget: () => void; undo: () => void;
   openTool: (tool: 'import' | 'export' | 'connection') => void;
   loadStudy: () => void; loadGrant: () => void;
   tried: { squeeze: boolean; displaceOrTail: boolean; hoverGhost: boolean };
 };
 
-export function ManuscriptToolbar({title, words, limit, connection, dragging, canUndo, openBudget, undo, openTool, loadStudy, loadGrant, tried}: Props) {
+export function ManuscriptToolbar({title, words, limit, connection, generating, dragging, canUndo, openBudget, undo, openTool, loadStudy, loadGrant, tried}: Props) {
   const menu = useRef<HTMLDetailsElement>(null);
   const [guide, setGuide] = useState(false);
   const ready = connection.endsWith(' · ready');
+  const modelName=ready?connection.slice(0,-' · ready'.length):connection;
+  const workingText=generating>1?'Generating ('+generating+')':'Generating';
   function closeMenu() {
     if (menu.current) menu.current.open = false;
   }
@@ -34,8 +36,10 @@ export function ManuscriptToolbar({title, words, limit, connection, dragging, ca
             onClick={openBudget} disabled={dragging}>
             <strong>{words}</strong><span>/ {limit} words</span><Pencil size={12} aria-hidden="true"/>
           </button>
-          <button type="button" className="ms-model" aria-label={connection} title={connection+' · Model settings'} onClick={()=>openTool('connection')}>
-            <i data-ready={ready} aria-hidden="true"/><span>{ready ? connection.slice(0,-' · ready'.length) : connection}</span><Settings2 size={15} aria-hidden="true"/>
+          <button type="button" className="ms-model" data-generating={generating||undefined} aria-label={generating?modelName+' · '+workingText:connection}
+            title={(generating?modelName+' · '+workingText:connection)+' · Model settings'} onClick={()=>openTool('connection')}>
+            {generating?<><LoaderCircle className="ms-generating" size={15} aria-hidden="true"/><strong>{workingText}</strong></>:
+              <><i data-ready={ready} aria-hidden="true"/><span>{modelName}</span><Settings2 size={15} aria-hidden="true"/></>}
           </button>
           <button type="button" className="ms-action" aria-label="Undo" title="Undo last edit (Ctrl+Z)" disabled={!canUndo || dragging} onClick={undo}>
             <Undo2 size={16} aria-hidden="true"/><span>Undo</span>

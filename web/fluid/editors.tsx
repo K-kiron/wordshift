@@ -1,5 +1,5 @@
-import React, { useState, useRef, useEffect, useMemo, useCallback } from 'react';
-import { countWords, formatSentenceForContext, Fact, factOptions, PhraseEdge, Protection, preservation, phraseRetained, Wording, allowedWordings, computeSectionHydration, total, sentencePatch } from './model';
+import React, { useState, useRef, useEffect } from 'react';
+import { countWords, formatSentenceForContext, Fact, factOptions, PhraseEdge, Protection, preservation, phraseRetained, allowedWordings, computeSectionHydration, total, sentencePatch } from './model';
 
 export function EditorDialog({title,children,onClose}){
   const ref=useRef<HTMLDialogElement>(null);
@@ -21,7 +21,7 @@ export function WordingEditor({block,owner,base,onClose,onSave}){
   const [verified,setVerified]=useState<string[]>([]);
   const text=value.trim(),n=countWords(text);
   const missingPhrase=p.phrases.find(phrase=>!phraseRetained(text,phrase,p));
-  const issue=p.exact?'This sentence is locked verbatim. Unlock it in Keep during rewriting to add another wording.':
+  const issue=p.exact?'Unlock the sentence in the manuscript to add another wording.':
     !n?'Enter your wording.':mode==='alternative'&&pool.some(v=>v.text===text)?'Change the wording before applying.':
     mode==='extend'&&n<=longest.words?'Add detail beyond the longest available wording ('+longest.words+' words).':
     missingPhrase?'Restore this exact phrase · '+missingPhrase:
@@ -30,7 +30,7 @@ export function WordingEditor({block,owner,base,onClose,onSave}){
   const projected=total(base)-countWords(current)+n;
   return <EditorDialog title={mode==='extend'?'Add a longer wording':'Write an alternative'} onClose={onClose}>
     <p><b>{block.label}</b> · {owner.title}</p>
-    <p>The slider uses the wordings currently available. Add a supported detail to extend its range. Only this sentence changes on Apply.</p>
+    <p>Add detail or write an alternative for this sentence.</p>
     <div className="wording-modes" role="group" aria-label="Wording purpose">{[['extend','Extend range'],['alternative','Rephrase or shorten']].map(([m,label])=><button type="button" key={m} aria-pressed={m===mode} onClick={()=>{if(m!==mode){setMode(m);if(value===longest.text||value===current)setValue(m==='extend'?longest.text:current);setVerified([])}}}>{label}</button>)}</div>
     <label htmlFor="longer-words" className="edit-label">{mode==='extend'?'Your longer wording':'Your alternative wording'}</label>
     <textarea id="longer-words" autoFocus value={value} onChange={e=>{setValue(e.target.value);setVerified([])}}/>
@@ -140,73 +140,6 @@ export function BudgetEditor({initial,actual,onSave,onClose}){
   </EditorDialog>;
 }
 
-export function PreservationEditor({block,themeKey,position,sentence,onSave}) {
-  const [phrase,setPhrase]=useState('');
-  const [idea,setIdea]=useState('');
-  const [error,setError]=useState('');
-  const p=preservation(block);
-  const pool=allowedWordings(block,themeKey,position);
-  const item=pool.find(option=>option.text===sentence)||pool[0];
-  function save(next,changes={}){
-    const nextBlock={...block,...changes,protection:{...next,reference:item.text,referenceFacts:item.facts}};
-    if(!allowedWordings(nextBlock,themeKey,position).length){setError('These requirements have no shared wording. Keep the current sentence or remove one requirement.');return;}
-    setError('');
-    onSave(nextBlock);
-  }
-  function toggleFact(id){
-    save({...p,facts:p.facts.includes(id)?p.facts.filter(x=>x!==id):[...p.facts,id]});
-  }
-  function addPhrase(){
-    const value=phrase.trim();
-    if(!value || !item.text.includes(value)){
-      setError('Copy a phrase exactly from the displayed sentence, including capitalization.');return;
-    }
-    save({...p,phrases:[...new Set([...p.phrases,value])],phraseCounts:{...p.phraseCounts,[value]:item.text.split(value).length-1}});
-    setPhrase('');
-  }
-  function addFact(){
-    const label=idea.trim();
-    if(!label)return;
-    if(factOptions(block).some(f=>f.label.toLowerCase()===label.toLowerCase())){
-      setError('This fact is already listed.');return;
-    }
-    const id='user-'+(block.authorFacts?.length||0);
-    const tiers=block.tiers.flatMap((_,t)=>formatSentenceForContext(block,themeKey,t,position)===item.text?[t]:[]);
-    const entry={id,label,tiers,authoredText:item.text};
-    const next={...block,authorFacts:[...(block.authorFacts||[]),entry],
-      protection:{...p,facts:[...p.facts,id],reference:item.text,referenceFacts:[...item.facts,id]}};
-    onSave(next);setIdea('');setError('');
-  }
-  const fromSelection=e=>{
-    const selection=window.getSelection(),node=e.currentTarget;
-    if(selection&&!selection.isCollapsed&&node.contains(selection.anchorNode)&&node.contains(selection.focusNode)){
-      const words=selection.toString().trim();if(words && item.text.includes(words)){setPhrase(words);setError('');}
-    }
-  };
-  return <fieldset className="protection-editor"><legend>Keep during rewriting</legend>
-    <p className="selected-wording" onMouseUp={fromSelection} onKeyUp={fromSelection}>{item.text}</p>
-    <small>Select words above or paste them below to mark an exact phrase.</small>
-    <div className="protection-summary">{p.exact?'Whole sentence locked':p.facts.length+p.phrases.length+' active protections'}</div>
-    <div className="protection-row"><b>Meaning</b><div>
-      {factOptions(block).map(f=><label key={f.id} title={item.facts.includes(f.id)?'Keep this fact when wording changes':'Choose a version that includes this fact first'}>
-        <input type="checkbox" checked={p.facts.includes(f.id)} disabled={!item.facts.includes(f.id)} onChange={()=>toggleFact(f.id)}/>{f.label}
-      </label>)}
-      <details><summary>Mark a fact of my own</summary>
-        <p>Describe the fact the model should preserve when rewriting this sentence.</p>
-        <input aria-label="Fact in this sentence" value={idea} maxLength={160} onChange={e=>setIdea(e.target.value)} placeholder="e.g. The evaluation was retrospective"/>
-        <button type="button" disabled={!idea.trim()} onClick={addFact}>Keep fact</button>
-      </details>
-    </div></div>
-    <div className="protection-row"><b>Exact wording</b><div>
-      <label><input type="checkbox" checked={!!p.exact} onChange={()=>save({...p,exact:p.exact?'':item.text})}/>Keep the whole sentence verbatim</label>
-      {!p.exact&&<div className="phrase-entry"><input aria-label="Exact phrase" placeholder="Paste a phrase from this sentence" value={phrase} onChange={e=>setPhrase(e.target.value)} onKeyDown={e=>{if(e.key==='Enter'){e.preventDefault();addPhrase()}}}/>
-        <button type="button" disabled={!phrase.trim()} onClick={addPhrase}>Keep phrase</button></div>}
-      {p.phrases.map(q=><button key={q} className="protected-phrase" type="button" aria-label={'Remove protected phrase '+q} onClick={()=>save(removePhraseRule(p,q))}>“{q}” ×</button>)}
-    </div></div>
-    {error&&<p role="alert" className="text-rose-700">{error}</p>}
-  </fieldset>
-}
-
 export function HighlightedWording({text, phrases}:{text:string, phrases:string[]}) {
   const boundaries = new Set([0, text.length]);
   const spans:{start:number, end:number, phrase:string}[] = [];
@@ -226,7 +159,7 @@ export function HighlightedWording({text, phrases}:{text:string, phrases:string[
   })}</>;
 }
 
-export function SentenceProtections({block,onRelease}) {
+export function SentenceProtections({block,readOnly,onRelease}) {
   const [open,setOpen]=useState(false);
   const group=useRef<HTMLSpanElement>(null);
   const trigger=useRef<HTMLButtonElement>(null);
@@ -253,7 +186,7 @@ export function SentenceProtections({block,onRelease}) {
     {open&&<span id={panelId} className="rule-list" role="group" aria-label="Active sentence protections">
       {rules.map(rule=><span className="rule-row" key={rule.key}>
         <span><strong>{rule.kind}</strong> {rule.label}</span>
-        <button type="button" data-release-rule={rule.key} aria-label={'Remove '+rule.kind+' protection · '+rule.label} onClick={()=>{
+        <button type="button" disabled={readOnly} data-release-rule={rule.key} aria-label={'Remove '+rule.kind+' protection · '+rule.label} onClick={()=>{
           setOpen(false);onRelease(rule.remove());
           requestAnimationFrame(()=>document.querySelector<HTMLElement>('[data-sentence="'+CSS.escape(block.id)+'"]')?.focus({preventScroll:true}));
         }}>Remove</button>
@@ -292,7 +225,6 @@ export function ManuscriptSelection({base,onSave,onResize}){
   const [pick,setPick]=useState<PassagePick|null>(null);
   const [meaning,setMeaning]=useState(false);
   const [claim,setClaim]=useState('');
-  const [notice,setNotice]=useState('');
   const panel=useRef<HTMLDivElement>(null);
   const pendingFocus=useRef(false);
   const nextVersion=useRef(0);
@@ -303,7 +235,7 @@ export function ManuscriptSelection({base,onSave,onResize}){
       if(event.type==='keyup' && !(event.key==='F10' || (event.shiftKey && /Arrow|Home|End/.test(event.key)))) return;
       const passage=passageSelection();
       if(!passage){close();return;}
-      setPick({...passage,version:++nextVersion.current});setMeaning(false);setClaim('');setNotice('');
+      setPick({...passage,version:++nextVersion.current});setMeaning(false);setClaim('');
     }
     const outside=e=>{if(!panel.current?.contains(e.target)) close();};
     function key(e){
@@ -361,13 +293,17 @@ export function ManuscriptSelection({base,onSave,onResize}){
   if(!item)return null;
   const prefs=preservation(block);
   const available=factOptions(block).filter(f=>item.facts.includes(f.id));
-  const words=pick.words.toLowerCase().match(/[\p{L}\d%.]+/gu)||[];
+  const words:string[]=pick.words.toLowerCase().match(/[\p{L}\d%.]+/gu)||[];
   const relevant=(f:Fact)=>words.some(token=>(token.length>=3||/\d/.test(token)) && !['the','with','from','across','which','using','this','that','were','their','over','into','three','more','and','for'].includes(token) && f.label.toLowerCase().includes(token));
   const meaningChoices=[...available].sort((a,b)=>Number(relevant(b))-Number(relevant(a)));
+  function applyProtection(draft,message:string){
+    close();window.getSelection()?.removeAllRanges();
+    onSave(draft,message);
+    requestAnimationFrame(()=>document.querySelector<HTMLElement>('[data-sentence="'+CSS.escape(pick.id)+'"]')?.focus({preventScroll:true}));
+  }
   function save(next, message, additions={}){
     const updated={...block,...additions,protection:{...next,reference:item.text,referenceFacts:[...new Set([...item.facts,...next.facts])]}};
-    onSave(sentencePatch(base,section,block.id,updated,item.text));
-    setNotice(message);setMeaning(false);setClaim('');onResize(block.id);
+    applyProtection(sentencePatch(base,section,block.id,updated,item.text),message);
   }
   function keepFact(id){
     if(prefs.facts.includes(id))return;
@@ -409,7 +345,7 @@ export function ManuscriptSelection({base,onSave,onResize}){
       const next={...b,authorFacts,protection:{...p,reference:original,referenceFacts:[...new Set([...option.facts,...p.facts])]}};
       draft=sentencePatch(draft,owner,part.id,next,original);
     }
-    close();window.getSelection()?.removeAllRanges();onSave(draft);onResize(pick.id);
+    applyProtection(draft,mode==='meaning'?'Meaning protected.':mode==='whole'?'Selected sentences locked.':'Exact words protected.');
   }
   return <div ref={panel} data-selection-tools="" data-origin={pick.id} className="selection-tools" role="dialog" aria-label="Selected text actions">
     <div className="pick-heading"><span title={pick.words}>{pick.crossed?pick.parts.length+' sentences selected':'“'+pick.words+'”'}</span><button type="button" aria-label="Close selected text actions" onClick={close}>×</button></div>
@@ -436,6 +372,6 @@ export function ManuscriptSelection({base,onSave,onResize}){
           <button disabled={!claim.trim()}>Keep this fact</button>
         </form>
       </div>}
-      {notice&&<p role="status">{notice} <kbd>Ctrl Z</kbd> to undo.</p>}</>}
+      </>}
   </div>;
 }

@@ -6,9 +6,35 @@ import { countWords } from './model';
 type RewriteLine = { id: string; label: string; before: string; after: string; meanings: string[]; phrases: string[]; locked: boolean; restored: boolean };
 export type RewriteStatus = {
   sectionId: string; sectionTitle: string; state: 'working'|'done'|'error'; message: string;
-  fromWords: number; targetWords: number; actualWords?: number; closestWords?: number|null;
+  focusId: string|null; fromWords: number; targetWords: number; actualWords?: number; closestWords?: number|null;
   reason?: string; approximate?: boolean; lines: RewriteLine[];
 };
+
+// Show a few words from a saved preview when one exists. Empty bubbles stand for a change in length.
+export const ProsePreview=React.memo(function ProsePreview({sectionId,from,target,before,after}: {
+  sectionId:string,from:number,target:number,before:string,after:string
+}){
+  const delta=target-from;
+  if(!delta)return null;
+  const change=delta>0?'insert':'delete';
+  const sample:string[]=[];
+  if(before!==after){
+    const parts=(window as any).WordShiftDiff.diff(before,after) as {type:string,text:string}[];
+    for(const part of parts){
+      if(part.type===change)sample.push(...part.text.trim().split(/\s+/).filter(Boolean).slice(0,4-sample.length));
+      if(sample.length===4)break;
+    }
+  }
+  return <div className="prose-preview" data-direction={delta>0?'grow':'shorten'}
+    data-prose-feedback="preview" data-for-section={sectionId}>
+    <strong>Preview · {from} → {target} words</strong>
+    {sample.length>0?<><small>{delta>0?'Possible addition':'Possible cut'}</small>
+      <span className="word-bubbles">{sample.map((word,i)=><i key={i}>{word}</i>)}</span></>:
+      <><small>{Math.abs(delta)} {delta>0?'more':'fewer'} words</small>
+        <span className="word-bubbles" aria-hidden="true">{Array.from({length:Math.min(10,Math.abs(delta))},(_,i)=><i key={i}/>)}
+          {Math.abs(delta)>10&&<small>…</small>}</span></>}
+  </div>;
+});
 
 export function RewriteFeedback({statuses, cancel, dismiss}: {
   statuses: RewriteStatus[]; cancel: (id:string)=>void; dismiss: (id:string)=>void;
@@ -19,13 +45,13 @@ export function RewriteFeedback({statuses, cancel, dismiss}: {
     <ul>{statuses.map(item=>{
       const id=item.sectionId, open=expanded===id, working=item.state==='working';
       const missed='Wording kept · target '+item.targetWords+'w · '+(item.closestWords==null?'no count available':'closest '+item.closestWords+'w');
-      const summary=working?'Rewriting to '+item.targetWords+'w':item.state==='error'?missed:
-        item.actualWords===undefined?'Wording updated':item.actualWords+'w of '+item.targetWords+'w requested';
+      const summary=working?'Generating · target '+item.targetWords+'w':item.state==='error'?missed:
+        item.actualWords===undefined?'Wording updated':'Target '+item.targetWords+'w → actual '+item.actualWords+'w';
       const Icon=working?LoaderCircle:item.state==='error'?CircleAlert:Check;
-      return <li key={id} data-luna-status={item.state} data-section-id={id}>
+      return <li key={id} data-luna-status={item.state} data-section-id={id} data-prose-feedback={item.state} data-for-section={id}>
         <button className="ms-result" title={item.reason} aria-label={'Rewrite details · '+item.sectionTitle+' · '+summary} aria-expanded={open}
           aria-controls={'rewrite-detail-'+id} onClick={()=>setExpanded(open?null:id)}>
-          <Icon size={14} aria-hidden="true"/><span className="ms-result-name">{item.sectionTitle}</span><span>{summary}</span><ChevronDown size={12} aria-hidden="true"/>
+          <Icon size={14} aria-hidden="true"/><span className="ms-result-name">{item.focusId?'Sentence':item.sectionTitle}</span><span>{summary}</span><ChevronDown size={12} aria-hidden="true"/>
         </button>
         {open&&<div className="ms-result-detail" id={'rewrite-detail-'+id}>
           <div className="ms-result-heading"><strong>{item.sectionTitle}</strong>

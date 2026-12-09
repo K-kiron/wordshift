@@ -48,6 +48,11 @@ test('saved length preview and text decisions keep the manuscript in place and r
   const fillBefore = await liquidFill.evaluate(el => parseFloat(el.style.width));
   await page.locator('[data-sentence-handle="grant-delay"]').click();
   const editor = page.getByRole('group', { name: 'Adjust one sentence' });
+  const saved = editor.locator('details').filter({ has: page.getByText('Compare saved wordings', { exact: true }) });
+  async function showSaved() {
+    if (!await saved.evaluate(el => el.open)) await saved.locator('summary').click();
+  }
+  await showSaved();
   const stops = editor.getByRole('img', { name: /Saved word lengths/ });
   assert.match(await stops.getAttribute('aria-label'), /4 words available/);
 
@@ -66,10 +71,12 @@ test('saved length preview and text decisions keep the manuscript in place and r
   await page.mouse.up();
   assert.equal(await sentence.textContent(), original);
   await page.locator('[data-sentence-handle="grant-delay"]').click();
-  await editor.getByRole('button', { name: 'Shortest allowed' }).click();
+  await showSaved();
+  await saved.getByRole('button', { name: 'Use shortest saved wording' }).click();
   assert.equal(D.count(await sentence.textContent()), 4);
   await page.getByRole('button', { name: 'Resize sentence · 3D vision-graph transformer', exact: true }).click();
-  await editor.getByRole('button', { name: 'Shortest allowed' }).click();
+  await showSaved();
+  await saved.getByRole('button', { name: 'Use shortest saved wording' }).click();
 
   const edited = await readProject(page);
   const fragments = D.pending(edited);

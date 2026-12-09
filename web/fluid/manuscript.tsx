@@ -281,18 +281,19 @@ export default function App({session}) {
         if(Number.isInteger(closest)&&closest>=0)closestWords=closest;
         throw Error(result.error?.message||'The model could not complete the rewrite.');
       }
-      const checked=sentences.reduce((n,s)=>n+(s.exact?0:s.meaning.length),0);
-      if(!Array.isArray(result.sentences)||result.sentences.length!==ids.length||result.model!==service.current.model||
-         result.verifiedMeanings<checked||(checked>0&&!Number.isInteger(result.verifiedMeanings))||result.targetWords!==targetWords)
-        throw Error('The rewrite could not be verified.');
-      if(result.sentences.every(row=>typeof row?.text==='string'&&row.text.trim()))
-        closestWords=result.sentences.reduce((sum,row)=>sum+countWords(row.text),0);
+      const checked=sentences.reduce((n,s)=>n+(s.exact?0:new Set(s.meaning).size),0);
+      if(!Array.isArray(result?.sentences)||result.sentences.length!==ids.length||
+         !result.sentences.every((row,i)=>row?.id===ids[i]&&typeof row.text==='string'&&row.text.trim()))
+        throw Error('The response did not contain wording for each requested sentence.');
+      closestWords=result.sentences.reduce((sum,row)=>sum+countWords(row.text),0);
+      if(result.model!==service.current.model)throw Error('The response model did not match the connected model.');
+      if(result.targetWords!==targetWords)throw Error('The response target did not match the requested length.');
+      if(result.verifiedMeanings<checked||(checked>0&&!Number.isInteger(result.verifiedMeanings)))
+        throw Error('The response did not confirm '+(checked===1?'the selected meaning':'all '+checked+' selected meanings')+'.');
       const updatedBlocks:Record<string,ContentBlock>={},layout={...previous};
       let actual=0;
       sentences.forEach((input,index)=>{
         const proposal=result.sentences[index],b=base.catalog[input.id],r=preservation(b);
-        if(proposal?.id!==input.id||typeof proposal.text!=='string'||!proposal.text.trim())
-          throw Error('A requested sentence was missing or could not be matched to the draft.');
         if(r.exact&&proposal.text!==r.exact)throw Error('The rewrite changed a locked sentence.');
         if(!r.phrases.every(q=>phraseRetained(proposal.text,q,r)))throw Error('The rewrite changed protected words.');
         const text=proposal.text;

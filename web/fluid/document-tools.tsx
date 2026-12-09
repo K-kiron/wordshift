@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { EditorDialog } from './editors';
+import {analyzeResponse, formProject, nameSections, titleSession} from './form-response';
 
 type PublicConnection = { configured: boolean; baseUrl: string; model: string; hasKey: boolean };
 type Props = {
@@ -13,7 +14,7 @@ type Props = {
 const documents = () => (window as any).WordShiftDocument;
 const fileLimit = 12 * 1024 * 1024;
 
-function parseManuscript(text: string, fileName: string) {
+async function parseManuscript(text: string, fileName: string, signal: AbortSignal, localOnly: boolean) {
   const D = documents(), input = text.trim();
   if (!input) throw new Error('Paste your writing or choose a file first.');
   const jsonFile = /\.json$/i.test(fileName);
@@ -27,20 +28,31 @@ function parseManuscript(text: string, fileName: string) {
   if (jsonFile || (parsed && typeof parsed === 'object' && ('version' in parsed || 'sections' in parsed))) {
     return D.validate(parsed);
   }
-  const project = (window as any).WordShiftPassages.prepare(D.importText(text), D);
-  // The fluid editor can drag ordinary prose directly. Only stored variants need a content unit.
-  project.units = project.units.filter(unit => unit.variants.slice(0, 3).some(Boolean));
-  return project;
+  if (/^#{1,6}[\t ]+/.test(text)) {
+    const project = (window as any).WordShiftPassages.prepare(D.importText(text), D);
+    project.units = project.units.filter(unit => unit.variants.slice(0,3).some(Boolean));
+    return project;
+  }
+  let plan = analyzeResponse(text);
+  if (!plan.words) return D.importText(text);
+  if (!localOnly && plan.sections.some(s=>s.needsTitle)) {
+    const session = await titleSession(signal);
+    plan = await nameSections(plan, session, signal);
+  }
+  return formProject(plan, Math.min(20000, plan.words), 'Imported manuscript');
 }
 
 function ImportDialog({ onImport, onClose }: Pick<Props, 'onImport' | 'onClose'>) {
   const [text, setText] = useState(''), [fileName, setFileName] = useState('');
   const [reading, setReading] = useState(false), [error, setError] = useState('');
+  const [importing, setImporting] = useState(false), [localOnly, setLocalOnly] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null), revision = useRef(0);
-  useEffect(() => () => { revision.current++; }, []);
+  const request = useRef<AbortController | null>(null);
+  useEffect(() => () => { revision.current++; request.current?.abort(); }, []);
 
   async function readFile(file?: File) {
     const ticket = ++revision.current;
+    request.current?.abort(); setImporting(false);
     setFileName(file?.name || ''); setText(''); setError(''); setReading(false);
     if (!file) return;
     if (file.size > fileLimit) { setError('Choose a file of at most 12 MB.'); return; }
@@ -56,23 +68,31 @@ function ImportDialog({ onImport, onClose }: Pick<Props, 'onImport' | 'onClose'>
   }
 
   return <EditorDialog title="Import manuscript" onClose={onClose}>
-    <form onSubmit={event => {
+    <form onSubmit={async event => {
       event.preventDefault();
-      if (reading) return;
-      try { onImport(parseManuscript(text, fileName)); onClose(); }
-      catch (e) { setError(e instanceof Error ? e.message : 'Import failed.'); }
+      if (reading || importing) return;
+      const ticket = ++revision.current, controller = new AbortController();
+      request.current = controller; setImporting(true); setError('');
+      try {
+        const project = await parseManuscript(text, fileName, controller.signal, localOnly);
+        if (ticket !== revision.current) return;
+        onImport(project); onClose();
+      } catch (e) { if (ticket === revision.current) setError(e instanceof Error ? e.message : 'Import failed.'); }
+      finally { if (ticket === revision.current) setImporting(false); }
     }}>
       <label className="edit-label" htmlFor="fluid-import-text">Paste text, Markdown, or a WordShift project</label>
       <textarea id="fluid-import-text" autoFocus rows={6} value={text} onChange={e => {
-        revision.current++; setText(e.target.value); setReading(false); setError(''); setFileName('');
+        revision.current++; request.current?.abort(); setImporting(false);
+        setText(e.target.value); setReading(false); setError(''); setFileName('');
         if (fileInput.current) fileInput.current.value = '';
       }}/>
       <label className="edit-label" htmlFor="fluid-import-file">Or choose a file</label>
       <input ref={fileInput} id="fluid-import-file" type="file" accept=".txt,.md,.markdown,.json,text/plain,text/markdown,application/json" onChange={e => void readFile(e.target.files?.[0])}/>
-      <p className="text-sm text-slate-600">Headings in Markdown become sections. Import replaces the current manuscript and can be undone.</p>
-      <p role="status">{error || (reading ? 'Reading file…' : '')}</p>
+      <label className="edit-label"><input type="checkbox" checked={localOnly} disabled={importing} onChange={e=>setLocalOnly(e.target.checked)}/> Use numbered labels for untitled paragraphs</label>
+      <p className="text-sm text-slate-600">Otherwise a connected model receives untitled paragraphs to name them. Existing headings and project files keep their titles. Import can be undone.</p>
+      <p role="status">{error || (reading ? 'Reading file…' : importing ? 'Preparing sections…' : '')}</p>
       <div className="dialog-actions"><button type="button" onClick={onClose}>Cancel</button>
-        <button className="primary" type="submit" disabled={reading || !text.trim()}>Replace manuscript</button></div>
+        <button className="primary" type="submit" disabled={reading || importing || !text.trim()}>Replace manuscript</button></div>
     </form>
   </EditorDialog>;
 }
@@ -103,7 +123,7 @@ function ExportDialog({ project, onClose }: Pick<Props, 'project' | 'onClose'>) 
   </EditorDialog>;
 }
 
-function ConnectionDialog({ onConnection, onClose }: Pick<Props, 'onConnection' | 'onClose'>) {
+export function ConnectionDialog({ onConnection, onClose }: Pick<Props, 'onConnection' | 'onClose'>) {
   const [session, setSession] = useState<{ csrfToken: string; connection: PublicConnection } | null>(null);
   const [baseUrl, setBaseUrl] = useState(''), [model, setModel] = useState('');
   const [busy, setBusy] = useState<'' | 'test' | 'save' | 'disconnect'>('');

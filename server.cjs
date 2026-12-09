@@ -4,11 +4,11 @@ const http = require('node:http');
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const crypto = require('node:crypto');
-const { ProviderError, validateConnection, publicConnection, rewrite, contentVariants, ideaSentence, sectionTitle, testConnection } = require('./lib/provider.cjs');
+const { ProviderError, validateConnection, publicConnection, rewrite, contentVariants, ideaSentence, sectionTitle, sectionTitles, testConnection } = require('./lib/provider.cjs');
 const { rewriteFluid } = require('./lib/fluid-rewrite.cjs');
 
 const STATIC_FILES = new Map([
-  ['/', ['web/fluid.html', 'text/html; charset=utf-8']],
+  ...['/', '/import', '/editor'].map(route => [route, ['web/fluid.html', 'text/html; charset=utf-8']]),
   ['/fluid.js', ['web/dist/fluid.js', 'text/javascript; charset=utf-8']],
   ['/fluid.css', ['web/dist/fluid.css', 'text/css; charset=utf-8']],
   ['/fluid-document.js', ['web/fluid-document.js', 'text/javascript; charset=utf-8']],
@@ -129,10 +129,12 @@ function createServer({ rootDir = __dirname, providerTimeoutMs = 300000 } = {}) 
           json(res, 200, await rewriteFluid(activeConnection, input, options));
           return;
         }
-        if (req.method === 'POST' && pathname === '/api/section-title') {
+        if (req.method === 'POST' && (pathname === '/api/section-title' || pathname === '/api/section-titles')) {
           if (!connection) throw new ProviderError('connection_required', 'Connect a model before naming a section.', 409);
           const activeConnection = connection;
-          json(res, 200, await sectionTitle(activeConnection, await readJson(req, 96 * 1024), options));
+          const batch = pathname === '/api/section-titles';
+          const input = await readJson(req, batch ? 2 * 1024 * 1024 : 96 * 1024);
+          json(res, 200, await (batch ? sectionTitles : sectionTitle)(activeConnection, input, options));
           return;
         }
         if (req.method === 'POST' && (pathname === '/api/rewrite' || pathname === '/api/content-variants')) {

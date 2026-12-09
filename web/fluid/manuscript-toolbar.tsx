@@ -49,6 +49,7 @@ export function ManuscriptToolbar({title, words, limit, connection, generating, 
           }} onBlur={e=>{if(e.relatedTarget && !e.currentTarget.contains(e.relatedTarget as Node)) closeMenu()} }>
             <summary title="Document tools"><FileText size={15} aria-hidden="true"/><span>Document</span><ChevronDown size={12} aria-hidden="true"/></summary>
             <div className="ms-doc-items">
+              <button onClick={()=>{closeMenu();window.location.assign('/import')}}>Import form response…</button>
               <button onClick={()=>{closeMenu();openTool('import')}}>Import manuscript…</button>
               <button onClick={()=>{closeMenu();openTool('export')}}>Export manuscript…</button>
               <div className="ms-menu-group">Examples</div>

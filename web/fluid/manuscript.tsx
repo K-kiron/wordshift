@@ -4,7 +4,7 @@ import {
   ArrowUp,
   Layers
 } from 'lucide-react';
-import { DEFAULT_WORD_LIMIT, SCALE_MAX_BASE, SECTION_THEMES, ContentBlock, createInitialCatalog, createInitialSections, INITIAL_SHELF_IDS, buildCustomBlock, countWords, factOptions, allowedWordings, preservation, hasRequirements, phraseRetained, shelfOrigin, shelfWording, computeSectionHydration, total, deltaLabel, omitted, restorableIdeas, squeeze, densityLabel, dropPlan, sentencePatch, lengthChoices, liveSentenceBounds, liveSectionBounds, nearestWording } from './model';
+import { DEFAULT_WORD_LIMIT, SCALE_MAX_BASE, SECTION_THEMES, ContentBlock, createInitialCatalog, createInitialSections, INITIAL_SHELF_IDS, buildCustomBlock, countWords, factOptions, allowedWordings, preservation, hasRequirements, phraseRetained, shelfOrigin, shelfWording, computeSectionHydration, total, deltaLabel, restorableIdeas, squeeze, densityLabel, dropPlan, sentencePatch, lengthChoices, liveSentenceBounds, liveSectionBounds, nearestWording } from './model';
 import { WordingEditor, BudgetFlag, BudgetEditor, HighlightedWording, SentenceProtections, ManuscriptSelection } from './editors';
 
 import { DocumentTools } from './document-tools';
@@ -648,7 +648,6 @@ export default function App({session}) {
     ...comparisons.map(c=>c.start+Math.max(c.reference,c.target))));
   const barFeedback=placeComparisons(comparisons,scaleMaxWords,axisWidth);
 
-  const isWithinLimit = totalVisualBarWords <= visibleLimit;
   const limitLeftPct = 100*(visibleLimit/scaleMaxWords);
   const ticksTarget=Math.max(2,Math.min(4,Math.floor(axisWidth/100)));
   const rough=scaleMaxWords/ticksTarget, magnitude=10**Math.floor(Math.log10(rough));
@@ -844,7 +843,7 @@ export default function App({session}) {
     });
   };
 
-  // Hit-test cursor (x, y) against Top Shelf, Section Bars, and Right Drop-Tail
+  // The shelf, section bar, and manuscript share the same drop plan.
   const hitTestDropZones = useCallback((x, y,drag) => {
     const pad = 8;
     function inSection(sectionId:string,el:HTMLElement,top:number,rows:ReturnType<typeof restingCardCenters>) {
@@ -893,6 +892,16 @@ export default function App({session}) {
       const r = el.getBoundingClientRect();
       if (x >= r.left && x <= r.right && y >= r.top - 14 && y <= r.bottom + 14) {
         return inSection(sec.id,el,r.top,drag.rows[sec.id]??[]);
+      }
+    }
+
+    if (drag.originZone === 'shelf') {
+      const paper = document.elementFromPoint(x, y)?.closest<HTMLElement>('[data-manuscript-section]');
+      const sectionId = paper?.dataset.manuscriptSection;
+      if (sectionId) {
+        const previous = drag.hoverTarget;
+        if (previous?.paperHeight && previous.sectionId === sectionId) return previous;
+        return {type:'section', sectionId, beforeBlockId:null, paperHeight:paper.getBoundingClientRect().height};
       }
     }
 
@@ -957,12 +966,11 @@ export default function App({session}) {
   function commitDrop(base,plan){
     if(!plan)return;
     remember(base);
-    plan.removed.forEach(id=>launchPopOutAnimation(id,base.catalog[id].label,'Displaced ↑'));
     if(!applyDraft(plan.draft))return;
     setInspect(null);setHoveredBlockId(null);
     if(plan.anchor){setJustSolidifiedId(plan.anchor);setTimeout(()=>setJustSolidifiedId(null),850)}
     setCompletedGestures(g=>({...g,displaceOrTail:true}));
-    showWhisper(plan.label+' · '+deltaLabel(total(plan.draft)-total(base))+moveSummary(plan),'indigo');
+    showWhisper(plan.label+' · '+deltaLabel(total(plan.draft)-total(base)),'indigo');
   }
   function reorderSection(id:string,targetId:string,side:'before'|'after') {
     const base=latestStateRef.current;
@@ -985,10 +993,6 @@ export default function App({session}) {
     const neighbor=all[all.findIndex(sec=>sec.id===id)+delta];
     if(neighbor)reorderSection(id,neighbor.id,delta>0?'after':'before');
   }
-  function moveSummary(plan){
-    return plan.removed.length?' · To shelf · '+plan.removed.map(id=>catalog[id].label).join(', '):'';
-  }
-
   // Mark Gesture 3 complete when user hovers over any block sitting on the Shelf!
   const handleHoverBlock = (id, isOnShelf = false) => {
     if(dividerDrag || blockDrag) return;
@@ -1014,6 +1018,9 @@ export default function App({session}) {
   const placement=preview && !preview.anchor ? preview.draft : null;
   const paperSections=useMemo(()=>placement ? placement.sections.map(sec=>({...sec,hydration:computeSectionHydration(sec,placement.catalog)}))
     : hydratedSections,[placement,hydratedSections]);
+  const displayedWords=placement ? paperSections.reduce((sum,sec)=>sum+sec.hydration.actualWords,0)
+    : totalVisualBarWords+(mode==='write'?wordDelta:0);
+  const isWithinLimit=displayedWords<=visibleLimit;
   function slotCard(id:string) {
     return <span key={'slot-'+id} data-card-slot={id} aria-hidden="true">{catalog[id].label}</span>;
   }
@@ -1167,7 +1174,7 @@ export default function App({session}) {
 
 
       <ManuscriptToolbar mode={mode} onMode={changeView} onCopy={copyCurrentText} title={session.title}
-        words={placement?paperSections.reduce((sum,sec)=>sum+sec.hydration.actualWords,0):totalVisualBarWords+(mode==='write'?wordDelta:0)}
+        words={displayedWords}
         previewing={!!livePreview||!!placement} limit={visibleLimit} connection={connection}
         generating={rewriteStatuses.filter(s=>s.state==='working').length}
         dragging={!!dividerDrag||!!blockDrag} canUndo={history.length>0||writingDirty} openBudget={()=>setBudgetOpen(true)} undo={undo}
@@ -1317,8 +1324,10 @@ export default function App({session}) {
                   blockDrag?.active &&
                   blockDrag.hoverTarget?.type === 'section' &&
                   blockDrag.hoverTarget.sectionId === sec.id;
-                const inserting=isDropHovered && !!placement;
-                const cards=placement && dropTarget?.type==='section'
+                // Keep the bar at rest while the insertion is previewed below it.
+                const barPlacement=placement && dropTarget?.type==='section' && !dropTarget.paperHeight;
+                const inserting=isDropHovered && !!barPlacement;
+                const cards=barPlacement
                   ? placement.sections.find(s=>s.id===sec.id)?.blockIds??[] : sec.blockIds;
                 const isHighDensity = compression<=.72;
                 const isElasticClamped = tensionSectionId === sec.id;
@@ -1534,7 +1543,9 @@ export default function App({session}) {
           </div></div>
           <div className="readout" role="status" aria-live="polite">
             {dividerDrag&&livePreview?.scope==='section' ? <><b>{sectionPreview?.density}</b> · {sectionPreview?.hint} · {connection.endsWith(' · ready')?'Release to rewrite':'Release to apply local wording'}</>
-              : blockDrag?.active ? preview ? <><b>Release · {preview.label}</b> · {total(preview.draft)}w ({deltaLabel(total(preview.draft)-totalActualWords)}){moveSummary(preview)}{omitted(current,preview.draft)} · Esc to cancel</> : 'Drop on a purple + for a new section, inside a section to add the idea, or on the shelf.'
+              : blockDrag?.active ? preview ? <><b>Release · {preview.label}</b> · {displayedWords}w ({deltaLabel(displayedWords-totalActualWords)}) · Esc to cancel</>
+                : blockDrag.originZone==='shelf' ? 'Drop on a section bar or manuscript section, or on a purple + for a new section.'
+                : 'Drop on a purple + for a new section, inside a section to add the idea, or on the shelf.'
 
               : physicsWhisper ? <b>{physicsWhisper.text}</b> : guide && !rewriteStatuses.some(s=>s.sectionId===guide.id) ? <><b>{guide.title}</b> · {hint} · ← → to resize</> : null}
           </div>
@@ -1566,6 +1577,7 @@ export default function App({session}) {
                 <div
                   key={sec.id}
                   data-manuscript-section={sec.id}
+                  style={movingHere && dropTarget?.paperHeight ? { minHeight: dropTarget.paperHeight } : undefined}
                   className={`pl-3.5 border-l-3 ${theme.marginRule} transition-colors`}
                 >
                   <div className="flex items-center gap-2 mb-1 select-none" data-heading-align={paperLayout['heading-'+sec.id]?.align}>

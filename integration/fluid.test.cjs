@@ -308,8 +308,15 @@ test('moving cards keeps pin state and records the last actual section on the sh
   await page.reload();
   assert.match(await onShelf.innerText(), /moved from Validation/i);
 
+  const validationSentences = page.locator('[data-manuscript-section="sec-3"] [data-sentence]:not([data-sentence="unit-9"])');
+  const residentWording = await validationSentences.allTextContents();
+  const otherShelfCards = shelf(page).locator('[data-idea]:not(' + card + ')');
+  const shelfBeforeReturn = await otherShelfCards.allTextContents();
   await onShelf.dragTo(validation, { steps: 12 });
-  await shelf(page).getByText('Displaced from Validation', { exact: true }).first().waitFor();
+  await inValidation.waitFor({ state: 'attached' });
+  await onShelf.waitFor({ state: 'detached' });
+  assert.deepEqual(await validationSentences.allTextContents(), residentWording);
+  assert.deepEqual(await otherShelfCards.allTextContents(), shelfBeforeReturn);
   await inValidation.getByRole('checkbox').check();
   await visibleCard.dragTo(method, { steps: 12 });
   assert.equal(await inMethod.getByRole('checkbox').isChecked(), true);

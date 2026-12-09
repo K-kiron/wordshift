@@ -252,7 +252,56 @@ export function shelfWording(block):Wording {
   return pool.find(option => option.text === text) || pool[Math.floor((pool.length - 1) / 2)];
 }
 
-// Given a section's active blocks and target budgetWords, compute exact tier [0..4] for each block
+// Walk outward from the wording on the page. Small, repeatable steps give
+// the same preview when a handle passes the same position in either direction.
+function resizeAuthoredTiers(tiers:number[], wordMatrix:number[][], target:number, blocks) {
+  let total = tiers.reduce((sum,tier,i) => sum + wordMatrix[i][tier], 0);
+  const direction = Math.sign(target - total);
+  while (direction && (target - total) * direction > 0) {
+    let bestRow = -1, bestTier = -1, bestStep = Infinity;
+    for (let row = 0; row < tiers.length; row++) {
+      const counts = wordMatrix[row], current = tiers[row];
+      let next = current + direction;
+      while (counts[next] === counts[current]) next += direction;
+      if (next < 0 || next >= counts.length) continue;
+      const step = Math.abs(counts[next] - counts[current]);
+      if (step < bestStep || (step === bestStep && direction * (blocks[row].priority - blocks[bestRow].priority) > 0)) {
+        bestRow = row;
+        bestTier = next;
+        bestStep = step;
+      }
+    }
+    if (bestRow < 0 || Math.abs(target - total - direction * bestStep) >= Math.abs(target - total)) break;
+    tiers[bestRow] = bestTier;
+    total += direction * bestStep;
+  }
+}
+
+// For a section with no authored wording, distribute its budget from the shortest versions.
+function initialSectionTiers(activeBlocks, wordMatrix:number[][], minWords:number, target:number) {
+  const tiers = activeBlocks.map(() => 0);
+  let runningWords = minWords;
+  let improved = true;
+  while (improved) {
+    improved = false;
+    const order = activeBlocks
+      .map((blk, idx) => ({ blk, idx, tier: tiers[idx] }))
+      .filter((item) => item.tier + 1 < wordMatrix[item.idx].length)
+      .sort((a, b) => a.tier - b.tier || b.blk.priority - a.blk.priority);
+    for (const item of order) {
+      const nextTier = item.tier + 1;
+      const delta = wordMatrix[item.idx][nextTier] - wordMatrix[item.idx][item.tier];
+      if (Math.abs(runningWords + delta - target) <= Math.abs(runningWords - target)) {
+        tiers[item.idx] = nextTier;
+        runningWords += delta;
+        improved = true;
+        break;
+      }
+    }
+  }
+  return tiers;
+}
+
 export const computeSectionHydration = (section, catalog) => {
   const activeBlocks = section.blockIds.map((id) => catalog[id]).filter(Boolean);
   if (activeBlocks.length === 0) {
@@ -278,40 +327,15 @@ export const computeSectionHydration = (section, catalog) => {
     0
   );
 
-  // Start all blocks at Tight Telegraphic (tier 0) and distribute liquid upward toward section.budgetWords
-  const tiers = activeBlocks.map(() => 0);
-  let runningWords = minWords;
   const target = section.budgetWords;
-
-  let improved = true;
-  while (improved) {
-    improved = false;
-    // Hydrate lowest-tier blocks first (tie-breaking in favor of Solid Core / higher priority)
-    const order = activeBlocks
-      .map((blk, idx) => ({ blk, idx, tier: tiers[idx] }))
-      .filter((item) => item.tier + 1 < wordMatrix[item.idx].length)
-      .sort((a, b) => {
-        if (a.tier !== b.tier) return a.tier - b.tier;
-
-        return b.blk.priority - a.blk.priority;
-      });
-
-    for (const item of order) {
-      const nextTier = item.tier + 1;
-      const delta = wordMatrix[item.idx][nextTier] - wordMatrix[item.idx][item.tier];
-      if (Math.abs(runningWords + delta - target) <= Math.abs(runningWords - target)) {
-        tiers[item.idx] = nextTier;
-        runningWords += delta;
-        improved = true;
-        break;
-      }
-    }
-  }
-
-  const chosen=section.authoredLayout;
-  if(chosen && target===chosen.budget && Object.keys(chosen.sentences).length===activeBlocks.length){
-    const saved=activeBlocks.map((b,i)=>candidates[i].findIndex(v=>v.text===chosen.sentences[b.id]));
-    if(saved.every(i=>i>=0))saved.forEach((index,i)=>{tiers[i]=index});
+  const chosen = section.authoredLayout;
+  const saved = chosen && activeBlocks.map((block,i) => candidates[i].findIndex(v => v.text === chosen.sentences[block.id]));
+  let tiers:number[];
+  if (saved && saved.every(index => index >= 0)) {
+    tiers = saved;
+    if (target !== chosen.budget) resizeAuthoredTiers(tiers, wordMatrix, target, activeBlocks);
+  } else {
+    tiers = initialSectionTiers(activeBlocks, wordMatrix, minWords, target);
   }
   const tiersById = {};
   const sentencesById = {};
@@ -357,30 +381,10 @@ export const pickNextSectionSpec = (existingSections) => {
   };
 };
 
-// These are literal cues in the supplied sample, not a semantic score.
-export const cues:Record<string,string[]> = {
-  context:['by name','next class'],
-  screen:['small screen','room names','floors','seat counts'],
-  cohort:['24','room list','floor map','same phone'],
-  task:['four seats','specified classroom','aloud'],
-  outcome:['Eighteen','first attempt','twelve','simulation'],
-  comments:['seat counts','walking distance'],
-  implication:['may','different floors','similar names'],
-  follow:['could','unfamiliar buildings','walk to class'],
-  order:['Twelve','list first','map first']
-};
-
 export const total = ({sections,catalog}) => sections.reduce((n,s)=>n+computeSectionHydration(s,catalog).actualWords,0);
 export const soft = (s,c) => s.blockIds.map(id=>c[id]).filter(b=>!isProtected(b)).sort((a,b)=>a.priority-b.priority);
 export const deltaLabel = (n:number) => (n>0?'+':'') + n + 'w';
 const evictGap = 4.2;
-export function omitted(base,after){
-  const lines=d=>Object.assign({},...d.sections.map(s=>computeSectionHydration(s,d.catalog).sentencesById));
-  const a=lines(base),b=lines(after);
-  const lost=Object.keys(a).flatMap(id=>b[id]?(cues[id]||[]).filter(word=>
-    a[id].toLowerCase().includes(word.toLowerCase())&&!b[id].toLowerCase().includes(word.toLowerCase())):[]);
-  return lost.length?' · Wording omitted · '+lost.join(', '):'';
-}
 
 export function restorableIdeas(draft,sectionId){
   return draft.shelfIds.map(id=>draft.catalog[id]).filter(block=>block?.squeezedFrom?.sectionId===sectionId)
@@ -473,37 +477,7 @@ function moveLayout(section, blockIds:string[], sentences:Record<string,string>)
   return {...section, blockIds, budgetWords:budget, authoredLayout:{budget,sentences:lines}};
 }
 
-// A shelf insertion reuses the destination's space. Preserve the incoming sentence and
-// displace optional content only if using every permitted short form still cannot fit it.
-function exchangeFromShelf(section, catalog, sentences:Record<string,string>, incoming:string) {
-  const donors = section.blockIds.map((id, index) => {
-    const block = catalog[id];
-    const options = allowedWordings(block, section.themeKey, index);
-    return {id, block, options, current:countWords(sentences[id])};
-  }).sort((a, b) => Number(isProtected(a.block)) - Number(isProtected(b.block)) || a.block.priority - b.block.priority);
-  const capacity = donors.reduce((sum, donor) => sum + donor.current, 0);
-  const removed:string[] = [];
-  let minimum = countWords(incoming) + donors.reduce((sum, donor) => sum + donor.options[0].words, 0);
-  for (const donor of donors) {
-    if (minimum <= capacity || isProtected(donor.block)) break;
-    removed.push(donor.id);
-    minimum -= donor.options[0].words;
-  }
-  const remaining = donors.filter(donor => !removed.includes(donor.id));
-  let excess = countWords(incoming) + remaining.reduce((sum, donor) => sum + donor.current, 0) - capacity;
-  for (const donor of remaining) {
-    if (excess <= 0) break;
-    const shorter = donor.options.filter(option => option.words < donor.current);
-    if (!shorter.length) continue;
-    // Use the closest shorter wording that releases enough space.
-    const chosen = shorter.filter(option => option.words <= donor.current - excess).at(-1) || shorter[0];
-    sentences[donor.id] = chosen.text;
-    excess -= donor.current - chosen.words;
-  }
-  return removed;
-}
-
-// Hover and release share the same displacement calculation.
+// Hover and release share the same placement, preserving every displayed wording.
 export function dropPlan(base, drag, target, y, newId) {
   const {catalog,sections,shelfIds}=base;
   const id=drag.blockId, blk=catalog[id];
@@ -515,7 +489,7 @@ export function dropPlan(base, drag, target, y, newId) {
   const pull=drag.originZone==='manuscript' && drag.startY-y>=24;
   if (pull && (!target || wholeSection)) {
     if (blk.solid) return null;
-    return {draft:{...base,catalog:{...catalog,[id]:{...blk,solid:true}}},label:'Protect · '+blk.label,removed:[],anchor:id};
+    return {draft:{...base,catalog:{...catalog,[id]:{...blk,solid:true}}},label:'Protect · '+blk.label,anchor:id};
   }
   if (!target || wholeSection || (target.type==='shelf' && !own)) return null;
   const sourceLines = own && computeSectionHydration(own,catalog).sentencesById;
@@ -531,7 +505,7 @@ export function dropPlan(base, drag, target, y, newId) {
     return {draft:{...base,sections:rest,shelfIds:[id,...shelfIds],catalog:{...catalog,
       [id]:{...blk,shelfText:movedText,squeezedFrom:undefined,lastSectionKey:own.themeKey,unplacedNote:false,
         shelfOrigin:{kind:'manual',sectionId:own.id,title:own.title}}}},
-      label:'To shelf · '+blk.label+closed,removed:[],anchor:null};
+      label:'To shelf · '+blk.label+closed,anchor:null};
   }
   const tail=target.type==='tail' || target.type==='gap';
   const dest=tail?{...pickNextSectionSpec(sections),id:newId,blockIds:[],budgetWords:0}:sections.find(s=>s.id===target.sectionId);
@@ -542,18 +516,13 @@ export function dropPlan(base, drag, target, y, newId) {
   blockIds.splice(slot,0,id);
   const c=same?catalog:{...catalog,[id]:{...blk,shelfText:undefined,squeezedFrom:undefined,shelfOrigin:undefined,lastSectionKey:dest.themeKey,unplacedNote:false}};
   const destLines = {...computeSectionHydration(dest,catalog).sentencesById, [id]:movedText};
-  const removed = tail || own ? [] : exchangeFromShelf(dest,c,destLines,movedText);
-  for (const removedId of removed) {
-    c[removedId] = {...catalog[removedId],shelfText:destLines[removedId],squeezedFrom:undefined,lastSectionKey:dest.themeKey,unplacedNote:false,
-      shelfOrigin:{kind:'displaced',sectionId:dest.id,title:dest.title}};
-  }
-  const section = moveLayout(dest,blockIds.filter(k=>!removed.includes(k)),destLines);
+  const section = moveLayout(dest,blockIds,destLines);
   const insertion = tail ? newSectionAt(rest,sections,target.beforeId,section) : null;
   if (tail && !insertion) return null;
-  const draft={...base,catalog:c,shelfIds:[...removed,...shelfIds.filter(k=>k!==id)],
+  const draft={...base,catalog:c,shelfIds:shelfIds.filter(k=>k!==id),
     sections:insertion ? insertion.sections : rest.map(s=>s===dest?section:s)};
   const label=insertion ? 'New section · '+dest.title+' '+insertion.location : (same?'Reorder in ':'Move to ')+dest.title;
-  return {draft,removed,anchor:null,label:label+closed};
+  return {draft,anchor:null,label:label+closed};
 }
 
 export function sentencePatch(base, owner, id, newBlock, text){

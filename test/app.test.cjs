@@ -178,16 +178,16 @@ async function launch(storage = new Map()) {
     for (const [id, timer] of timers) if (timer.due <= clock) { timers.delete(id); timer.callback(); }
     await flush();
   };
-  const dropCardInNewSection = id => {
+  const dropCard = (id, destination = get('surrogate-tail')) => {
     const target = document.querySelector(`[data-pebble-id="${id}"]`);
     const pointer = {pointerId: 1, button: 0};
     assert.ok(target, `Card ${id} is visible`);
-    document.elementFromPoint = () => get('surrogate-tail');
+    document.elementFromPoint = () => destination;
     get('surrogate-stage').fire('pointerdown', {...pointer, target, clientX: 20, clientY: 20});
     windowEvents.fire('pointermove', {...pointer, clientX: 100, clientY: 30});
     windowEvents.fire('pointerup', {...pointer, clientX: 100, clientY: 30});
   };
-  return { get, document, storage, requests, exports, context, project, importText, edit, configure, advance, dropCardInNewSection, respond: fn => { rewriteResponse = fn; } };
+  return { get, document, storage, requests, exports, context, project, importText, edit, configure, advance, dropCard, respond: fn => { rewriteResponse = fn; } };
 }
 
 async function populated() {
@@ -222,84 +222,79 @@ function enterShelfIdea(app, event = {}) {
   app.get('surrogate-stage').fire('keydown', { key: 'Enter', target: app.get('surrogate-seed-input'), ...event });
 }
 
-function interceptSectionTitles(app) {
-  const original = app.context.fetch;
-  const requests = [];
-  app.context.fetch = (url, options) => {
-    if (url !== '/api/section-title') return original(url, options);
-    return new Promise(resolve => requests.push({ ...options, reply: title => resolve(response({title})) }));
-  };
-  return requests;
-}
-
-test('dropping cards on the tail places their prose immediately and names each section independently', async () => {
+test('dropping cards on the tail creates local sections with default titles and separate Undo steps', async () => {
   const D = require('../web/document.js');
   const app = await launch();
   await app.configure();
-  const requests = interceptSectionTitles(app);
+  app.get('auto-rewrite').checked = true;
+  app.get('auto-rewrite').fire('change');
+  const requestCount = app.requests.length;
   const before = app.project();
   const cards = before.units.filter(unit => unit.sectionId === null);
-  const sections = cards.map(card => {
-    app.dropCardInNewSection(card.id);
+  const [firstDrop] = cards.map(card => {
+    app.dropCard(card.id);
     const project = app.project();
     const section = project.sections.at(-1);
     assert.equal(section.title, 'New section');
     assert.equal(D.workingText(project, section.id), card.variants[card.level]);
-    return section;
+    return project;
   });
-  assert.equal(requests.length, 2);
-  for (const [index, request] of requests.entries()) {
-    assert.equal(request.method, 'POST');
-    assert.equal(request.headers['X-WordShift-Token'], 'fake-session-token');
-    assert.deepEqual(JSON.parse(request.body), {text: cards[index].variants[cards[index].level]});
-  }
-  requests[1].reply('Research Mentoring');
-  await flush();
-  requests[0].reply('Rural Toolkit Deployment');
-  await flush();
-  assert.deepEqual(app.project().sections.slice(-2).map(section => section.title), ['Rural Toolkit Deployment', 'Research Mentoring']);
+  await app.advance(650);
+  assert.equal(app.requests.length, requestCount);
+  assert.deepEqual(app.project().sections.slice(-2).map(section => section.title), ['New section', 'New section']);
 
   app.get('undo').click();
-  assert.deepEqual(app.project().sections.filter(section => sections.some(added => added.id === section.id)).map(section => section.title), ['Rural Toolkit Deployment']);
+  assert.deepEqual(app.project(), firstDrop);
   app.get('undo').click();
   assert.deepEqual(app.project(), before);
 });
 
-test('a late section title respects a manual rename and an undone section whose ID was reused', async () => {
+test('tail-created sections can be renamed manually and an empty tail section uses the default title', async () => {
   const app = await launch();
   await app.configure();
-  const requests = interceptSectionTitles(app);
+  const requestCount = app.requests.length;
   const [first, second] = app.project().units.filter(unit => unit.sectionId === null);
-  app.dropCardInNewSection(first.id);
+  app.dropCard(first.id);
   const renamed = app.project().sections.at(-1);
   const titleField = app.document.querySelector(`[data-section-title="${renamed.id}"]`);
   titleField.value = 'Author Title';
-  titleField.fire('input');
   titleField.fire('change');
-  requests[0].reply('Luna Title');
-  await flush();
-  assert.equal(app.project().sections.at(-1).title, 'Author Title');
 
-  app.dropCardInNewSection(second.id);
+  app.dropCard(second.id);
   const undone = app.project().sections.at(-1);
   app.get('undo').click();
   assert.equal(app.project().sections.some(section => section.id === undone.id), false);
   await app.advance(0);
   app.get('surrogate-stage').fire('click', {target: app.get('surrogate-tail')});
   assert.equal(app.project().sections.at(-1).id, undone.id);
-  requests[1].reply('Another Luna Title');
-  await flush();
+  await app.advance(650);
+  assert.equal(app.project().sections.find(section => section.id === renamed.id).title, 'Author Title');
   assert.equal(app.project().sections.at(-1).title, 'New section');
-  assert.equal(requests.length, 2, 'clicking the tail to create an empty section does not send a title request');
+  assert.equal(app.requests.length, requestCount);
 });
 
-test('a tail drop keeps its provisional title when the model is disconnected', async () => {
+test('dropping a shelf card preserves the chosen wording, destination prose and budget without a model request', async () => {
+  const D = require('../web/document.js');
   const app = await launch();
-  const requests = interceptSectionTitles(app);
-  const card = app.project().units.find(unit => unit.sectionId === null);
-  app.dropCardInNewSection(card.id);
-  assert.equal(app.project().sections.at(-1).title, 'New section');
-  assert.equal(requests.length, 0);
+  await app.configure();
+  app.get('auto-rewrite').checked = true;
+  app.get('auto-rewrite').fire('change');
+  const requestCount = app.requests.length;
+  const before = app.project();
+  const card = before.units.find(unit => unit.sectionId === null);
+  const destination = before.sections[0];
+  const residentCards = before.units.filter(unit => unit.sectionId === destination.id);
+
+  app.dropCard(card.id, app.document.querySelector(`[data-surrogate-tank="${destination.id}"]`));
+  await app.advance(650);
+  const after = app.project();
+  assert.equal(D.workingText(after, destination.id), `${destination.text}\n\n${card.variants[card.level]}`);
+  assert.deepEqual(after.units.filter(unit => unit.sectionId === destination.id && unit.id !== card.id), residentCards);
+  assert.equal(after.units.find(unit => unit.id === card.id).sectionId, destination.id);
+  assert.equal(after.budget, before.budget);
+  assert.equal(app.requests.length, requestCount);
+  app.get('undo').click();
+  assert.deepEqual(app.project(), before);
 });
 
 test('first visit opens the grant manuscript, while a saved project takes precedence and example loading is undoable', async () => {

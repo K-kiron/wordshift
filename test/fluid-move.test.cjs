@@ -38,6 +38,29 @@ function manuscript() {
   };
 }
 
+test('resizing uses only directional wordings and retains the displayed text of unchanged sentences', () => {
+  const catalog = {
+    sample:block('sample',['Here.', 'Right over here.', 'It happened right over here.']),
+    method:block('method',['Four separate conditions.', 'We tested four separate conditions.', 'We tested each of the four separate conditions.']),
+    unchanged:block('unchanged',['Same length.', 'Keep intact.'])
+  };
+  const current = {sample:'Here.', method:'We tested four separate conditions.', unchanged:'Keep intact.'};
+  const draft = {catalog, sections:[section('methods',current)], shelfIds:[]};
+  const countAt = target => computeSectionHydration({...draft.sections[0], budgetWords:target},catalog).sentencesById;
+  const shrunk = squeeze(draft,'methods',6);
+  assert.deepEqual(lines(shrunk.draft,'methods'), {...current, method:'Four separate conditions.'});
+  const grown = squeeze(draft,'methods',10);
+  assert.deepEqual(lines(grown.draft,'methods'), {...current, sample:'Right over here.'});
+  let previous = countAt(1);
+  for (let target=2; target<=20; target++) {
+    const next = countAt(target);
+    assert.equal(next.unchanged,'Keep intact.');
+    for (const id of Object.keys(current)) assert.ok(D.count(next[id]) >= D.count(previous[id]));
+    previous = next;
+  }
+  assert.deepEqual(countAt(draft.sections[0].budgetWords),current);
+});
+
 test('the default study example keeps its original cards and only the extended example adds saved wordings', () => {
   const original=createInitialCatalog(), extended=createInitialCatalog(true);
   assert.equal(original.context.label,'Name-based room listings');
@@ -122,37 +145,45 @@ test('manual shelf and return retain the chosen wording and count even with alte
   assert.equal(restored.wordLimit, 170);
 });
 
-test('shelf exchange shortens only the donor needed to fit the incoming shelf wording', () => {
+test('a shelf move grows the destination past the limit while preserving available wordings', () => {
   const catalog = {
     flexible:block('flexible', ['Compact now.', 'This text previously took six words.']),
     neighbour:block('neighbour', ['This stays.', 'Same size.']),
-    incoming:block('incoming', ['Old.', 'Add four new words.'], {shelfText:'Add four new words.'})
+    incoming:block('incoming', ['Old.', 'Add four new words.'], {
+      shelfText:'Add four new words.', shelfOrigin:{kind:'manual',sectionId:'sec-2',title:'Earlier section'}
+    })
   };
-  const base = {catalog, shelfIds:['incoming'], sections:[
+  const base = {catalog, wordLimit:8, shelfIds:['incoming'], sections:[
     section('sec-1', {flexible:'This text previously took six words.', neighbour:'This stays.'})
   ]};
-  const {draft, removed} = move(base, 'incoming', null, {type:'section',sectionId:'sec-1'});
-  assert.deepEqual(removed, []);
-  assert.deepEqual(lines(draft, 'sec-1'), {flexible:'Compact now.', neighbour:'This stays.', incoming:'Add four new words.'});
-  assert.equal(draft.sections[0].budgetWords, base.sections[0].budgetWords);
+  const {draft} = move(base, 'incoming', null, {type:'section',sectionId:'sec-1'});
+  assert.deepEqual(lines(draft, 'sec-1'), {
+    flexible:'This text previously took six words.', neighbour:'This stays.', incoming:'Add four new words.'
+  });
+  assert.equal(draft.sections[0].budgetWords, 12);
+  assert.equal(draft.wordLimit, 8);
+  assert.deepEqual(draft.shelfIds, []);
+  assert.deepEqual(draft.catalog.flexible.tiers, catalog.flexible.tiers);
 });
 
-test('shelf exchange displaces a soft donor at its displayed wording and respects a locked sentence', () => {
+test('a previously displaced shelf card can still be restored at a chosen position', () => {
   const catalog = {
     anchor:block('anchor', ['Locked text.', 'Softer.'], {priority:1, protection:{exact:'Locked text.'}}),
-    donor:block('donor', ['Two words.', 'Original text illustrated.']),
-    incoming:block('incoming', ['One.', 'We add this.'], {shelfText:'We add this.'})
+    donor:block('donor', ['Two words.', 'Original text illustrated.'], {
+      shelfText:'Original text illustrated.', shelfOrigin:{kind:'displaced',sectionId:'sec-1',title:'sec-1'}
+    }),
+    incoming:block('incoming', ['One.', 'We add this.'])
   };
-  const base = {catalog, shelfIds:['incoming'], sections:[
-    section('sec-1', {anchor:'Locked text.', donor:'Original text illustrated.'})
+  const base = {catalog, shelfIds:['donor'], sections:[
+    section('sec-1', {anchor:'Locked text.', incoming:'We add this.'})
   ]};
-  const {draft, removed} = move(base, 'incoming', null, {type:'section',sectionId:'sec-1'});
-  assert.deepEqual(removed, ['donor']);
-  assert.deepEqual(shelfOrigin(draft.catalog.donor,draft.sections),{kind:'displaced',sectionId:'sec-1',title:'sec-1'});
-  assert.equal(draft.catalog.incoming.solid,false);
-  assert.deepEqual(draft.shelfIds, ['donor']);
-  assert.deepEqual(lines(draft, 'sec-1'), {anchor:'Locked text.', incoming:'We add this.'});
-  assert.equal(shelfWording(draft.catalog.donor).text, 'Original text illustrated.');
+  const {draft} = move(base, 'donor', null, {type:'section',sectionId:'sec-1',beforeBlockId:'incoming'});
+  assert.deepEqual(draft.sections[0].blockIds, ['anchor', 'donor', 'incoming']);
+  assert.deepEqual(lines(draft, 'sec-1'), {
+    anchor:'Locked text.', donor:'Original text illustrated.', incoming:'We add this.'
+  });
+  assert.equal(shelfOrigin(draft.catalog.donor,draft.sections),null);
+  assert.deepEqual(draft.shelfIds, []);
 });
 
 test('only explicit anchoring makes a block solid, and placement preserves existing rules', () => {

@@ -64,7 +64,7 @@
   }
 
   // Select one saved wording per card. Never issue two operations against the same anchor.
-  function planResize(metrics, desired, {fit = false, ejectAt = 4} = {}) {
+  function planResize(metrics, desired) {
     const shrinking = desired < metrics.working;
     const ordered = metrics.cards.filter(c => !exact(c.unit))
       .sort((a,b) => (shrinking ? rank(a.unit) - rank(b.unit) : rank(b.unit) - rank(a.unit)) || a.start - b.start);
@@ -81,7 +81,7 @@
         if (!next) continue;
         const proposed = total + next.words - from.words;
         const closer = Math.abs(proposed - desired) < Math.abs(total - desired);
-        if (fit ? (shrinking ? total <= desired : proposed > desired) : !closer) continue;
+        if (!closer) continue;
         total = proposed;
         changes.set(card.unit.id, {id:card.unit.id, level:next.level});
         selected.set(card.unit.id, next);
@@ -90,7 +90,7 @@
     if (shrinking) {
       const min = metrics.working - ordered.reduce((n,c) => n + c.current - c.minimum, 0);
       let remaining = metrics.cards.length;
-      if (!fit && desired < min - ejectAt) {
+      if (desired < min - 4) {
         for (const card of ordered) {
           if (total <= desired || !mayPop(card.unit) || (metrics.keepLast && remaining === 1)) continue;
           const chosen = selected.get(card.unit.id);
@@ -118,37 +118,17 @@
       return D.applyContent(state, [{id, sectionId:null}]);
     }
     let next = state;
-    const forming = destination === 'new';
-    if (forming) {
+    if (destination === 'new') {
       next = D.addSection(next);
       destination = next.sections.at(-1).id;
     }
     const section = next.sections.find(s => s.id === destination);
     if (!section || section.locked) throw new Error('Choose an unlocked destination section.');
-    const capacity = words(D.workingText(next,destination));
-    next = directEdit(next, [{id, sectionId:destination}]);
-    if (from !== null && !forming) return next;
-    if (forming || !capacity) return next;
-    // Fit the incoming card and its neighbors together, including the incoming
-    // card's shorter valid levels, before displacing a single resident idea.
-    let metrics = measure(next, section);
-    let compact = metrics.compact;
-    const displaced = [];
-    for (const card of metrics.cards.filter(c=>c.unit.id!==id && mayPop(c.unit)).sort((a,b)=>rank(a.unit)-rank(b.unit))) {
-      if (compact <= capacity) break;
-      displaced.push({id:card.unit.id, sectionId:null, shelfKind:'displaced'});
-      compact -= card.minimum;
-    }
-    next = directEdit(next,displaced);
-    if (displaced.length) metrics = measure(next,section);
-    next = directEdit(next,planResize(metrics,capacity,{fit:true}));
-    metrics = measure(next,section);
-    if (metrics.working < capacity) next = directEdit(next,planResize(metrics,capacity,{fit:true}));
-    return next;
+    return directEdit(next, [{id, sectionId:destination}]);
   }
 
   function create({root, previewRoot, getState, change, startGesture, endGesture, cancelGesture,
-      getRevision, notify, highlight, openVariants, isConnected, draftIdea, requestSectionTitle}) {
+      getRevision, notify, highlight, openVariants, isConnected, draftIdea}) {
     if (!root) return null;
     document.body.classList.add('surrogate-enabled');
     let pointer = null, hovered = null, touched = new Set(), latest = null, suppressClick = false;
@@ -601,7 +581,6 @@
           },message)) {
             animateArrivals(departing);
             guide('move');
-            if (dest.id === 'new') requestSectionTitle?.(getState().sections.at(-1).id);
           }
         }
       };

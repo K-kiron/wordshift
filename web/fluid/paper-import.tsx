@@ -3,16 +3,18 @@ import Manuscript, {openManuscript} from './manuscript';
 import {nameSections, storageKey, titleSession, type FormPlan} from './form-response';
 import {PaperInput, type PaperDraft} from './paper-input';
 import {paperProject} from './paper-layout';
+import {prepareWordings} from './prepare-wordings';
 
 export function PaperImport({saved}: {saved:string|null}) {
   const [session,setSession] = useState<ReturnType<typeof openManuscript>|null>(null);
-  const [busy,setBusy] = useState(false), [moving,setMoving] = useState(false);
+  const [phase,setPhase] = useState<'naming'|'wordings'|null>(null), [moving,setMoving] = useState(false);
   const [error,setError] = useState(''), [notice,setNotice] = useState(''), [model,setModel] = useState('');
   const request = useRef<AbortController|null>(null);
+  const wordingRequest = useRef<AbortController|null>(null);
   const origin = useRef<DOMRect|null>(null);
   const surface = useRef<HTMLDivElement>(null);
   function cancel() {
-    request.current?.abort(); request.current=null; setBusy(false);
+    request.current?.abort(); request.current=null; setPhase(null);
   }
   useEffect(() => {
     const controller=new AbortController();
@@ -29,15 +31,32 @@ export function PaperImport({saved}: {saved:string|null}) {
     request.current?.abort();
     const controller = new AbortController();
     request.current = controller;
-    setError(''); setBusy(true);
+    setError(''); setPhase('naming');
     try {
+      const service = useModel ? await titleSession(controller.signal).catch(()=>null) : null;
+      controller.signal.throwIfAborted();
+      const connected = service?.connection.configured;
+      if (useModel) setModel(connected ? service.connection.model : '');
       async function suggestTitles(plan:FormPlan) {
-        const service=await titleSession(controller.signal);
-        controller.signal.throwIfAborted();
-        setModel(service.connection.configured?service.connection.model:'');
         return nameSections(plan,service,controller.signal);
       }
-      const {project,warning} = await paperProject(draft,controller.signal,openManuscript,useModel?suggestTitles:undefined);
+      let {project,warning} = await paperProject(draft,controller.signal,openManuscript,connected?suggestTitles:undefined);
+      if (connected) {
+        controller.signal.throwIfAborted();
+        const previews = new AbortController();
+        wordingRequest.current = previews;
+        setPhase('wordings');
+        try {
+          const result = await prepareWordings(project,service.csrfToken,AbortSignal.any([controller.signal,previews.signal]));
+          project = result.project;
+          warning = [warning,result.warning].filter(Boolean).join(' ');
+        } catch {
+          controller.signal.throwIfAborted();
+          if (!previews.signal.aborted) warning = [warning,'Preview wordings could not be prepared.'].filter(Boolean).join(' ');
+        } finally {
+          if (wordingRequest.current===previews) wordingRequest.current=null;
+        }
+      }
       if(controller.signal.aborted) return;
       if(localStorage.getItem(storageKey) !== saved) throw Error('Your manuscript changed in another tab. Reload to continue with the saved version.');
       const serialized = (window as any).WordShiftDocument.serialize(project);
@@ -57,7 +76,7 @@ export function PaperImport({saved}: {saved:string|null}) {
     } catch(e) {
       if(!controller.signal.aborted) setError(e instanceof Error ? e.message : 'Could not open this manuscript.');
     } finally {
-      if(request.current===controller) {request.current=null; setBusy(false);}
+      if(request.current===controller) {request.current=null; setPhase(null);}
     }
   }
 
@@ -96,7 +115,8 @@ export function PaperImport({saved}: {saved:string|null}) {
     };
   },[session,moving]);
 
-  if(!session) return <PaperInput onBuild={build} onCancel={cancel} model={model} onModelChange={setModel} busy={busy} error={error} hasSaved={saved!==null}
+  if(!session) return <PaperInput onBuild={build} onCancel={cancel} onSkipWordings={()=>wordingRequest.current?.abort()}
+    model={model} onModelChange={setModel} phase={phase} error={error} hasSaved={saved!==null}
     onResume={()=>location.assign('/editor')}/>;
   return <div ref={surface} data-paper-transition={moving?'':undefined}>
     <Manuscript session={session}/>

@@ -39,7 +39,7 @@ async function openPage(t, appUrl, viewport = { width: 1440, height: 1080 }) {
   const context = await browser.newContext({ viewport });
   const page = await context.newPage();
   page.setDefaultTimeout(8000);
-  await page.goto(appUrl);
+  await page.goto(appUrl + '/editor');
   return page;
 }
 
@@ -91,6 +91,32 @@ async function expectSectionFeedback(page, id, phase) {
   await page.locator('[data-prose-feedback="' + phase + '"][data-for-section="' + id + '"]').waitFor();
   return bar;
 }
+
+test('an incomplete meaning check reports the measurable candidate and keeps the wording', async t => {
+  const appUrl = await listen(t,createServer());
+  await connectProvider(appUrl,await listen(t,http.createServer((_req,res)=>res.writeHead(503).end())));
+  const page = await openPage(t,appUrl);
+  await page.getByRole('button',{name:model+' · ready',exact:true}).waitFor();
+  await selectWords(page,'context',phrase);
+  await page.getByRole('dialog',{name:'Selected text actions'}).getByRole('button',{name:'Keep meaning',exact:true}).click();
+  const original = await sentence(page,'context').textContent();
+  let candidateWords;
+  await page.route('**/api/fluid-rewrite',async route=>{
+    const input=route.request().postDataJSON();
+    assert.deepEqual(input.sentences.find(s=>s.id==='context').meaning,[phrase]);
+    const sentences=input.sentences.map(s=>({id:s.id,text:s.id==='context'?rewrite:s.text}));
+    candidateWords=sentences.reduce((sum,s)=>sum+count(s.text),0);
+    await route.fulfill({json:{model,targetWords:input.targetWords,sentences,actualWords:candidateWords,verifiedMeanings:0}});
+  });
+  await page.getByRole('slider',{name:'Background length',exact:true}).press('ArrowLeft');
+  const error=page.locator('[data-luna-status="error"]');
+  const details=error.getByRole('button',{name:/Rewrite details/});
+  await details.click();
+  const message=await error.innerText();
+  assert.match(message,/did not confirm the selected meaning/);
+  assert.match(message,new RegExp('Closest candidate: '+candidateWords+' words'));
+  assert.equal(await sentence(page,'context').textContent(),original);
+});
 
 test('one-click meaning protection survives squeeze preview, model rewrite, undo and workspace round trip', async t => {
   const upstreamCalls = [];
@@ -192,6 +218,7 @@ test('one-click meaning protection survives squeeze preview, model rewrite, undo
   // Reopen the saved draft independently so the original tab can also exercise Undo.
   const reopened = await page.context().newPage();
   await reopened.goto(appUrl);
+  await reopened.getByRole('button', { name: 'Resume manuscript' }).click();
   assert.match(await shelf(reopened).locator('[data-idea="screen"]').innerText(), /squeezed out of Background/i);
   assert.equal(await sentence(reopened, 'context').textContent(), previewText);
   assert.deepEqual(await draft(reopened), await draft(page));
@@ -207,7 +234,7 @@ test('one-click meaning protection survives squeeze preview, model rewrite, undo
   await page.locator('[data-luna-status="done"]').waitFor();
   await page.goto(appUrl + '/workspace');
   await page.locator('#article-preview').getByText(rewrite, { exact: false }).first().waitFor();
-  await page.goto(appUrl);
+  await page.getByRole('link', { name: 'Fluid manuscript', exact: true }).click();
   assert.equal(await sentence(page, 'context').textContent(), rewrite);
   assert.equal(await sentence(page, 'screen').count(), 0);
   assert.equal(await shelf(page).locator('[data-idea="screen"]').count(), 1);

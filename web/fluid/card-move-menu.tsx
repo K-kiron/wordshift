@@ -2,10 +2,10 @@ import React, { useLayoutEffect, useRef } from 'react';
 import type { ContentBlock } from './model';
 
 type Section = {id:string,title:string,locked?:boolean,blockIds:string[]};
-type Destination = {type:'gap',beforeId:string}|{type:'section',sectionId:string}|{type:'shelf'|'tail'};
+type Destination = {type:'gap',beforeId:string}|{type:'section',sectionId:string,beforeBlockId?:string|null}|{type:'shelf'|'tail'};
 
-export function CardMoveMenu({block,opener,sections,move,close}: {
-  block:ContentBlock, opener:HTMLElement, sections:Section[],
+export function CardMoveMenu({block,catalog,opener,sections,move,close}: {
+  block:ContentBlock, catalog:Record<string,ContentBlock>, opener:HTMLElement, sections:Section[],
   move:(target:Destination,owner:Section|undefined)=>void, close:()=>void
 }) {
   const menu=useRef<HTMLDivElement>(null);
@@ -37,13 +37,21 @@ export function CardMoveMenu({block,opener,sections,move,close}: {
     <select aria-label="Move idea" disabled={!!owner?.locked} defaultValue="" onChange={e=>{
       const value=e.target.value;
       if(!value)return;
-      const target:Destination=value.startsWith('before:')?{type:'gap',beforeId:value.slice(7)}:
+      const {sectionId,beforeBlockId}=e.target.selectedOptions[0].dataset;
+      const target:Destination=sectionId?{type:'section',sectionId,beforeBlockId:beforeBlockId??null}:
+        value.startsWith('before:')?{type:'gap',beforeId:value.slice(7)}:
         value==='shelf'||value==='tail'?{type:value}:{type:'section',sectionId:value};
       move(target,owner);
       dismiss();
     }}>
       <option value="">Move to…</option>
-      {sections.filter(s=>s!==owner&&!s.locked).map(s=><option key={s.id} value={s.id}>{s.title}</option>)}
+      {sections.filter(s=>!s.locked).map(s=><optgroup key={s.id} label={s.title}>
+        {s.blockIds.map((id,index)=>id!==block.id&&<option key={id} value={'sentence:'+id}
+          data-section-id={s.id} data-before-block-id={id} disabled={s.blockIds[index-1]===block.id}>
+          Before sentence {index+1} · {catalog[id].label}
+        </option>)}
+        <option value={s.id} data-section-id={s.id} disabled={s.blockIds.at(-1)===block.id}>End of {s.title}</option>
+      </optgroup>)}
       {owner&&sections.some(s=>s.blockIds.some(id=>id!==block.id))&&<option value="shelf">Shelf</option>}
       <optgroup label="Create a new section">
         {sections.map(s=><option key={s.id} value={'before:'+s.id}>New section before {s.title}</option>)}

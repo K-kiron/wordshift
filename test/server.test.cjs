@@ -281,6 +281,48 @@ test('section naming sends only the dropped passage and validates the generated 
   }
 });
 
+test('import names only requested passages in one call and matches titles by ID', async t => {
+  const calls = [];
+  const rows = [
+    { id: 'section-1', text: 'The library lists rooms by name.' },
+    { id: 'section-3', text: 'Les étudiants ont essayé les deux interfaces.' }
+  ];
+  const titles = [
+    { id: rows[0].id, title: 'Room listings' },
+    { id: rows[1].id, title: 'Comparaison des interfaces' }
+  ];
+  let output = { titles: [...titles].reverse() };
+  const { api, connection } = await setup(t, {}, async (req, res) => {
+    let body = '';
+    for await (const chunk of req) body += chunk;
+    calls.push(JSON.parse(JSON.parse(body).messages[1].content));
+    res.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify(output) } }] }));
+  });
+  const name = (sections = rows, extraHeaders) => api('/api/section-titles', { body: { sections }, extraHeaders });
+  assert.equal((await name()).status, 409);
+  await api('/api/connection', { method: 'PUT', body: connection });
+  assert.equal((await name(rows, { 'X-WordShift-Token': '' })).status, 403);
+  for (const invalid of [[], [rows[0], rows[0]], [{ ...rows[0], title: 'My heading' }],
+    [{ ...rows[0], text: ' ' }], [{ ...rows[0], text: 'x'.repeat(300001) }]]) {
+    assert.equal((await name(invalid)).status, 400);
+  }
+  assert.equal(calls.length, 0);
+  assert.deepEqual((await name()).data, { titles });
+  assert.deepEqual(calls, [{ sections: rows }]);
+  output = { titles: [titles[0]] };
+  const long = 'Start. ' + 'more '.repeat(1000) + 'End.';
+  assert.equal((await name([{ ...rows[0], text: long }])).status, 200);
+  assert.equal(calls[1].sections[0].text, long.slice(0, 1999) + '…' + long.slice(-1000));
+  for (const entries of [[], [titles[0]], [titles[0], titles[0]], [titles[0], { id: 'foreign', title: 'Other' }],
+    [titles[0], { ...titles[1], title: '\u003cscript\u003e' }], [titles[0], { ...titles[1], title: connection.apiKey }]]) {
+    output = { titles: entries };
+    const failed = await name();
+    assert.equal(failed.status, 502);
+    assert.equal(failed.data.error.code, 'provider_invalid_output');
+    assert.equal(JSON.stringify(failed.data).includes(connection.apiKey), false);
+  }
+});
+
 test('rewrites preserve packed passages in order and enforce omissions at each destination', async t => {
   const kept = ['East plot', 'west plot'];
   const constraints = { keep: kept, omit: ['soil sample'] };
@@ -385,6 +427,7 @@ test('valid off-target prose is an explicitly measured preview, and zero targets
 
 for (const [route, input] of [
   ['/api/rewrite', doc],
+  ['/api/section-titles', { sections: [{ id: 'section-1', text: 'Several rooms were available.' }] }],
   ['/api/fluid-rewrite', { scope: 'sentence', targetWords: 3, sentences: [{ id: 's1', text: 'These rooms have several seats.' }] }]
 ]) test(`disconnecting a client cancels the upstream request for ${route}`, async t => {
   let notifyStarted;

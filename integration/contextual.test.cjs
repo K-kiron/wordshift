@@ -16,7 +16,7 @@ async function listen(t, server) {
 }
 
 async function openWorkspace(t) {
-  const url = (await listen(t, createServer())) + '/';
+  const url = (await listen(t, createServer())) + '/editor';
   const browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH || undefined });
   t.after(() => browser.close());
   const page = await browser.newPage({ viewport: { width: 1440, height: 1080 } });
@@ -207,7 +207,7 @@ test('testing and saving a model connection keep the writer on the same page', a
   }));
   const { page, url, navigations } = await openWorkspace(t);
   const original = await readProject(page);
-  const session = async () => (await fetch(url + 'api/session')).json();
+  const session = async () => (await fetch(new URL('/api/session', url))).json();
   await page.getByRole('button', { name: 'Connect a model', exact: true }).click();
   const settings = page.getByRole('dialog', { name: 'Model connection' });
   await settings.getByLabel('Base URL').fill(provider + '/v1');

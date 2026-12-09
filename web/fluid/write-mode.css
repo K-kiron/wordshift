@@ -1,0 +1,21 @@
+.fusion-prose .write-sentence {
+  border-radius: 2px;
+  color: inherit;
+  cursor: text;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+}
+.fusion-prose .write-sentence:focus {
+  background: #f3f7fb;
+  outline: 1px solid #98afc8;
+  outline-offset: 2px;
+}
+.fusion-prose .write-sentence:focus-visible { outline-color: #4e739a; }
+.fusion-prose .write-sentence strong { font-weight: bold; }
+.fusion-prose .write-sentence em { font-style: italic; }
+.fusion-prose .write-sentence:empty::before { content: '\200b'; }
+.fusion-workspace[data-work-mode=write] :is(.fusion-shelf,.fusion-instrument,.review-trigger,[data-for-section]) { display:none; }
+.fusion-prose .write-sentence[data-write-sentence^="empty-"] { display:inline-block; min-width:8em; }
+.fusion-prose .write-sentence[data-write-sentence^="empty-"]:empty::before { content:'Start writing…'; color:#697488; }

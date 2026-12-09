@@ -1,0 +1,50 @@
+/* A stable strip below the ruler keeps the manuscript still when the callout opens. */
+.fusion-instrument [data-budget-scale] {
+  --caption-space: max(50px, var(--comparison-height, 0px));
+  padding-bottom: calc(4px + var(--caption-space));
+}
+.fusion-instrument [data-budget-marker] {
+  bottom: calc(28px + var(--caption-space));
+}
+.fusion-instrument .bar-comparison[data-state="preview"] {
+  --boundary: #245bc6;
+  z-index: 32;
+}
+.fusion-instrument .bar-comparison[data-state="preview"] [data-boundary="target"] {
+  bottom: -11px;
+  border-left: 3px solid var(--boundary);
+  transform: translateX(-1.5px);
+}
+.fusion-instrument .bar-comparison[data-state="preview"] [data-boundary="target"]::after {
+  display: none;
+}
+.fusion-instrument .bar-comparison[data-state="preview"] [data-boundary="target"]::before {
+  content: '↔'; position: absolute; top: 50%; left: -1.5px; transform: translate(-50%, -50%);
+  font: 700 23px/1 var(--interface-face); color: #132d58; text-shadow: 0 0 3px white, 0 0 5px white;
+}
+.fusion-instrument [data-drag-bubble] {
+  position: absolute;
+  top: calc(100% + 23px);
+  box-sizing: border-box;
+  padding: 5px 13px 6px;
+  color: #22262c;
+  background: #fff;
+  border-radius: 6px;
+  box-shadow: inset 0 0 0 1px #96a2b5, 0 2px 4px #28324626;
+  font: 14px/19px var(--interface-face);
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+}
+.fusion-instrument [data-drag-bubble] strong,
+.fusion-instrument [data-drag-bubble] span { display: block; }
+.fusion-instrument [data-drag-bubble] strong { font-weight: 650; color: #121920; }
+.fusion-instrument [data-drag-bubble] span { color: #445366; }
+.fusion-instrument [data-bubble-tip] { position: absolute; width: 0; height: 0; top: 0; }
+.fusion-instrument [data-bubble-tip]::before,
+.fusion-instrument [data-bubble-tip]::after {
+  content: ''; position: absolute; bottom: -1px; transform: translateX(-50%);
+  border-inline: 8px solid transparent; border-bottom: 13px solid #96a2b5;
+}
+.fusion-instrument [data-bubble-tip]::after {
+  bottom: -2px; border-inline-width: 7px; border-bottom: 12px solid #fff;
+}

@@ -43,6 +43,11 @@
     if (raw.squeezedFrom) out.squeezedFrom = {sectionId:id(raw.squeezedFrom.sectionId),
       index:natural(raw.squeezedFrom.index), restoreAt:natural(raw.squeezedFrom.restoreAt),
       ...(raw.squeezedFrom.text !== undefined ? {text:text(raw.squeezedFrom.text)} : {})};
+    if (raw.shelfOrigin !== undefined) {
+      const origin=raw.shelfOrigin;
+      if (!origin || !['manual','squeeze','displaced'].includes(origin.kind)) fail();
+      out.shelfOrigin={kind:origin.kind,sectionId:id(origin.sectionId),title:text(origin.title,120)};
+    }
     if (raw.position !== undefined) out.position = natural(raw.position);
     if (raw.priority !== undefined) out.priority = natural(raw.priority);
     if (raw.originSectionKey) out.originSectionKey = id(raw.originSectionKey);
@@ -117,7 +122,7 @@
       if (fluidIds.has(manuscriptId)) throw new RangeError('Manuscript card IDs must be unique.');
       fluidIds.add(manuscriptId);
       if (unit.solid !== undefined && typeof unit.solid !== 'boolean') throw new TypeError('The solid core setting must be boolean.');
-      if (unit.solid && unit.sectionId !== null) result.solid = true;
+      if (unit.solid) result.solid = true;
       if (unit.label !== undefined) {
         if (typeof unit.label !== 'string' || unit.label.length > 120) throw new TypeError('Use a card label of up to 120 characters.');
         result.label = unit.label;
@@ -144,6 +149,17 @@
     const unit = state.units.find(item => item.id === id);
     if (!unit) throw new RangeError('This content unit is no longer available.');
     return unit;
+  }
+
+  function recordPlacement(unit, formerSection, destination, kind='manual') {
+    if (!destination && formerSection) {
+      unit.fluid ??= {id:unit.id,sourceText:unit.variants[3]};
+      unit.fluid.shelfOrigin={kind,sectionId:formerSection.id.replace(/^section-/,'sec-'),title:formerSection.title};
+    } else if (unit.fluid) delete unit.fluid.shelfOrigin;
+    if (unit.fluid) {
+      delete unit.fluid.squeezedFrom;
+      delete unit.fluid.shelfText;
+    }
   }
 
   function requireUnlocked(unit) {
@@ -321,10 +337,12 @@
       if (found.status === 'missing' && unit.priority === 'required') throw new RangeError('Restore this required wording or change its priority before returning it to the Shelf.');
       if (found.status === 'missing') {
         unit.omissions.push({ sectionId: unit.sectionId, text: unit.anchor || unit.variants[unit.level] });
+        recordPlacement(unit,sectionFor(state,unit.sectionId),null);
         unit.sectionId = null;
       }
       if (found.status === 'displaced') {
         if (unit.sectionId && unit.sectionId !== found.sectionId) unit.omissions.push({ sectionId: unit.sectionId, text: unit.anchor || unit.variants[unit.level] });
+        recordPlacement(unit,null,found.sectionId);
         unit.sectionId = found.sectionId;
         unit.level = found.level;
         if (found.text !== unit.variants[unit.level]) unit.anchor = found.text;
@@ -388,6 +406,7 @@
           state.units.splice(state.units.indexOf(unit), 1);
           state.units.splice(before ? state.units.indexOf(before) : state.units.length, 0, unit);
         }
+        if (dest !== source) recordPlacement(unit,source && sectionFor(state,source),dest,op.shelfKind);
         unit.sectionId = dest;
         if ((omitted || level !== unit.level || dest !== source) && Object.hasOwn(unit, 'anchor') && !Object.hasOwn(unit, 'beforeAnchor')) {
           unit.beforeAnchor = unit.anchor;
@@ -462,7 +481,7 @@
     return { unitCoverages, unitCoverage, addUnit, updateUnit, removeUnit, reconcileUnit, previewContent, applyContent, contentConstraints };
   }
 
-  const api = { validateUnits, buildApi, protectedWordsMatch, knownMeaning };
+  const api = { validateUnits, buildApi, protectedWordsMatch, knownMeaning, recordPlacement };
   root.WordShiftContent = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
 })(typeof globalThis !== 'undefined' ? globalThis : window);

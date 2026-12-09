@@ -74,6 +74,7 @@ export type ContentBlock = {
   id:string, label:string, sourceText:string, priority:number, solid:boolean, lastSectionKey:string|null,
   tiers:string[], reframedLead:Record<string,string>, originSectionKey?:string|null,
   nativeChecked?:boolean, unplacedNote?:boolean, protection?:Protection, shelfText?:string,
+  shelfOrigin?:{kind:'manual'|'squeeze'|'displaced', sectionId:string, title:string},
   squeezedFrom?:{sectionId:string, index:number, restoreAt:number, text?:string},
   authorFacts?:Fact[], extraWordings?:string[], extraFacts?:Record<string,string[]>
 };
@@ -207,6 +208,14 @@ export function allowedWordings(block,themeKey,position):Wording[] {
   }
   return allowed.sort((a,b) => a.words-b.words);
 }
+export function nearestWording(options:Wording[],current:string,target:number){
+  return options.reduce<Wording|undefined>((best,candidate)=>{
+    const distance=Math.abs(candidate.words-target);
+    const previous=best?Math.abs(best.words-target):Infinity;
+    return distance<previous||(distance===previous&&candidate.text===current)?candidate:best;
+  },undefined);
+}
+
 export function shelfWording(block):Wording {
   const pool = allowedWordings(block, block.lastSectionKey, 0);
   const text = block.squeezedFrom?.text || block.shelfText || block.sourceText;
@@ -348,6 +357,14 @@ export function restorableIdeas(draft,sectionId){
     .sort((a,b)=>a.squeezedFrom.restoreAt-b.squeezedFrom.restoreAt);
 }
 
+export function shelfOrigin(block:ContentBlock, sections:{id:string,title:string}[]):ContentBlock['shelfOrigin'] | null {
+  const saved=block.shelfOrigin;
+  const sectionId=saved?.sectionId ?? block.squeezedFrom?.sectionId;
+  if(!sectionId)return null;
+  const title=sections.find(section=>section.id===sectionId)?.title ?? saved?.title;
+  return title===undefined ? null : {sectionId,title,kind:saved?.kind ?? 'squeeze'};
+}
+
 // This is a preview threshold, not a linguistic minimum. Use measured local
 // short forms when available; a new sentence has room to compress before it pops.
 function squeezeFloor(block,text,section,index){
@@ -370,7 +387,7 @@ export function squeeze(base, secId, wanted) {
       const options=allowedWordings(b,start.themeKey,from.index);
       lines[b.id]=options.find(option=>option.text===from.text)?.text||options[Math.floor((options.length-1)/2)].text;
       restored.push(b.id);
-      catalog[b.id]={...b,squeezedFrom:undefined};
+      catalog[b.id]={...b,squeezedFrom:undefined,shelfOrigin:undefined,shelfText:undefined};
     }
   }
   let floorWords=floor();
@@ -379,6 +396,7 @@ export function squeeze(base, secId, wanted) {
     if(!candidate)break;
     const index=ids.indexOf(candidate.id),text=lines[candidate.id];
     catalog[candidate.id]={...candidate,lastSectionKey:start.themeKey,unplacedNote:false,
+      shelfOrigin:{kind:'squeeze',sectionId:secId,title:start.title},
       squeezedFrom:{sectionId:secId,index,restoreAt:floorWords,text}};
     removed.push(candidate.id);ids.splice(index,1);delete lines[candidate.id];floorWords=floor();
   }
@@ -463,8 +481,8 @@ export function dropPlan(base, drag, target, y, newId) {
   if(own?.locked || sections.find(s=>s.id===target?.sectionId)?.locked)return null;
   const same=own && target?.sectionId===own.id;
   const pull=drag.originZone==='manuscript' && drag.startY-y>=24;
-  if ((pull && (!target || same)) || (same && drag.originZone==='bar')) {
-    if (isProtected(blk)) return null;
+  if (pull && (!target || same)) {
+    if (blk.solid) return null;
     return {draft:{...base,catalog:{...catalog,[id]:{...blk,solid:true}}},label:'Protect · '+blk.label,removed:[],anchor:id};
   }
   if (!target || same || (target.type==='shelf' && !own)) return null;
@@ -479,25 +497,27 @@ export function dropPlan(base, drag, target, y, newId) {
   if (target.type==='shelf') {
     if (!rest.length) return null;
     return {draft:{...base,sections:rest,shelfIds:[id,...shelfIds],catalog:{...catalog,
-      [id]:{...blk,solid:false,shelfText:movedText,squeezedFrom:undefined,lastSectionKey:own.themeKey,unplacedNote:false}}},
+      [id]:{...blk,shelfText:movedText,squeezedFrom:undefined,lastSectionKey:own.themeKey,unplacedNote:false,
+        shelfOrigin:{kind:'manual',sectionId:own.id,title:own.title}}}},
       label:'To shelf · '+blk.label+closed,removed:[],anchor:null};
   }
   const tail=target.type==='tail' || target.type==='gap';
   const dest=tail?{...pickNextSectionSpec(sections),id:newId,blockIds:[],budgetWords:0}:sections.find(s=>s.id===target.sectionId);
   if (!dest || tail && rest.length>=12) return null;
-  const c={...catalog,[id]:{...blk,solid:true,shelfText:undefined,squeezedFrom:undefined,lastSectionKey:dest.themeKey,unplacedNote:false}};
+  const c={...catalog,[id]:{...blk,shelfText:undefined,squeezedFrom:undefined,shelfOrigin:undefined,lastSectionKey:dest.themeKey,unplacedNote:false}};
   const destLines = {...computeSectionHydration(dest,catalog).sentencesById, [id]:movedText};
   const removed = tail || own ? [] : exchangeFromShelf(dest,c,destLines,movedText);
   for (const removedId of removed) {
-    c[removedId] = {...catalog[removedId],shelfText:destLines[removedId],squeezedFrom:undefined,lastSectionKey:dest.themeKey,unplacedNote:false};
+    c[removedId] = {...catalog[removedId],shelfText:destLines[removedId],squeezedFrom:undefined,lastSectionKey:dest.themeKey,unplacedNote:false,
+      shelfOrigin:{kind:'displaced',sectionId:dest.id,title:dest.title}};
   }
   const section = moveLayout(dest,[...dest.blockIds.filter(k=>!removed.includes(k)),id],destLines);
   const insertion = tail ? newSectionAt(rest,sections,target.beforeId,section) : null;
   if (tail && !insertion) return null;
   const draft={...base,catalog:c,shelfIds:[...removed,...shelfIds.filter(k=>k!==id)],
     sections:insertion ? insertion.sections : rest.map(s=>s===dest?section:s)};
-  const label=insertion ? 'New section · '+dest.title+' '+insertion.location : 'Anchor in '+dest.title;
-  return {draft,removed,anchor:id,label:label+closed};
+  const label=insertion ? 'New section · '+dest.title+' '+insertion.location : 'Move to '+dest.title;
+  return {draft,removed,anchor:null,label:label+closed};
 }
 
 export function sentencePatch(base, owner, id, newBlock, text){

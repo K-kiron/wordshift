@@ -3,9 +3,10 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const http = require('node:http');
-const { once } = require('node:events');
+const { once, EventEmitter } = require('node:events');
 const { chromium } = require('playwright');
 const { createServer } = require('../server.cjs');
+const { count } = require('../web/document.js');
 
 const model = 'wordshift-integration';
 const phrase = 'Campus libraries often list study rooms';
@@ -21,10 +22,22 @@ async function listen(t, server) {
   return 'http://127.0.0.1:' + server.address().port;
 }
 
-async function openPage(t, appUrl) {
+async function connectProvider(appUrl, providerUrl) {
+  const session = await fetch(appUrl + '/api/session').then(res => res.json());
+  const connection = await fetch(appUrl + '/api/connection', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json', 'X-WordShift-Token': session.csrfToken },
+    body: JSON.stringify({ baseUrl: providerUrl + '/v1', model, apiKey: '' })
+  });
+  assert.equal(connection.status, 200);
+  return session;
+}
+
+async function openPage(t, appUrl, viewport = { width: 1440, height: 1080 }) {
   const browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH || undefined });
   t.after(() => browser.close());
-  const page = await browser.newPage({ viewport: { width: 1440, height: 1080 } });
+  const context = await browser.newContext({ viewport });
+  const page = await context.newPage();
   page.setDefaultTimeout(8000);
   await page.goto(appUrl);
   return page;
@@ -51,15 +64,32 @@ async function selectWords(page, id, words) {
 }
 
 async function startSectionDrag(page, sectionId = 'sec-1', title = 'Background') {
-  const grip = page.getByRole('slider', { name: title + ' length', exact: true });
-  await grip.scrollIntoViewIfNeeded();
-  const gripBox = await grip.boundingBox();
-  const sectionBox = await page.locator('[data-segment="' + sectionId + '"]').boundingBox();
+  const grip = page.locator('[data-segment="' + sectionId + '"]').getByRole('slider', { name: title + ' length', exact: true });
+  // On Escape or Undo the grip slides back. Measure it after that width transition.
+  await grip.evaluate(async el => {
+    await new Promise(requestAnimationFrame);
+    await Promise.allSettled(el.closest('[data-segment]').getAnimations().map(animation => animation.finished));
+  });
+  await grip.hover();
+  const gripBox = await grip.boundingBox(), trackBox = await page.locator('[data-track]').boundingBox();
+  const scale = Number(await page.locator('[data-budget-scale]').getAttribute('data-budget-scale'));
   const words = Number(await grip.getAttribute('aria-valuenow'));
+  const min = Number(await grip.getAttribute('aria-valuemin')), max = Number(await grip.getAttribute('aria-valuemax'));
   const x = gripBox.x + gripBox.width / 2, y = gripBox.y + gripBox.height / 2;
   await page.mouse.move(x, y);
   await page.mouse.down();
-  return target => page.mouse.move(x + (target - words) * sectionBox.width / words, y, { steps: 12 });
+  return async target => {
+    await page.mouse.move(x + (target - words) * trackBox.width / scale, y, { steps: 12 });
+    const bounded = Math.max(min, Math.min(max, target));
+    await page.locator('[data-resize-feedback="'+sectionId+'"][data-state="preview"] [data-boundary="target"][data-words="'+bounded+'"]').waitFor({state:'attached'});
+  };
+}
+
+async function expectSectionFeedback(page, id, phase) {
+  const bar = page.locator('[data-resize-feedback="' + id + '"][data-state="' + phase + '"]');
+  await bar.waitFor({ state: 'attached' });
+  await page.locator('[data-prose-feedback="' + phase + '"][data-for-section="' + id + '"]').waitFor();
+  return bar;
 }
 
 test('one-click meaning protection survives squeeze preview, model rewrite, undo and workspace round trip', async t => {
@@ -90,16 +120,9 @@ test('one-click meaning protection survives squeeze preview, model rewrite, undo
   });
   const providerUrl = await listen(t, upstream);
   const appUrl = await listen(t, createServer());
-  const session = await fetch(appUrl + '/api/session').then(res => res.json());
-  const connection = await fetch(appUrl + '/api/connection', {
-    method: 'PUT',
-    headers: { 'Content-Type': 'application/json', 'X-WordShift-Token': session.csrfToken },
-    body: JSON.stringify({ baseUrl: providerUrl + '/v1', model, apiKey: '' })
-  });
-  assert.equal(connection.status, 200);
-
+  const session = await connectProvider(appUrl, providerUrl);
   const page = await openPage(t, appUrl);
-  await page.getByText(model + ' · ready', { exact: true }).waitFor();
+  await page.getByRole('button', { name: model + ' · ready', exact: true }).waitFor();
   const requests = [];
   page.on('request', req => { if (new URL(req.url()).pathname === '/api/fluid-rewrite') requests.push(req); });
   const original = await sentence(page, 'context').textContent();
@@ -108,10 +131,15 @@ test('one-click meaning protection survives squeeze preview, model rewrite, undo
   await menu.getByRole('button', { name: 'Keep meaning', exact: true }).click();
   await menu.waitFor({ state: 'hidden' });
   await page.locator('[data-protections-for="context"]').waitFor();
+  assert.equal(await page.locator('[data-idea="context"]').getByRole('checkbox').isChecked(), false);
+  await page.locator('[data-idea="context"] [aria-label="Wording protection"]').waitFor();
   const protectedDraft = await draft(page);
 
   let move = await startSectionDrag(page);
   await move(28);
+  const preview = await expectSectionFeedback(page, 'sec-1', 'preview');
+  assert.equal(await preview.locator('[data-boundary="reference"]').getAttribute('data-words'), '42');
+  assert.equal(await preview.locator('[data-boundary="target"]').getAttribute('data-words'), '28');
   assert.match(await page.locator('.readout').innerText(), /High syntactic density/);
   assert.equal(await shelf(page).locator('[data-idea]').count(), 1);
   await move(18);
@@ -122,18 +150,24 @@ test('one-click meaning protection survives squeeze preview, model rewrite, undo
   await move(42);
   await sentence(page, 'screen').waitFor();
   await page.mouse.up();
+  await preview.waitFor({ state: 'detached' });
+  assert.equal(await page.locator('[data-prose-feedback="preview"]').count(), 0);
   assert.equal(requests.length, 0);
 
   move = await startSectionDrag(page);
   await move(18);
+  const previewText = await sentence(page, 'context').textContent();
   await page.mouse.up();
-  await page.getByRole('button', { name: 'Cancel rewrite' }).waitFor();
-  assert.deepEqual(await draft(page), protectedDraft);
+  await page.locator('[data-luna-status="working"][data-section-id="sec-1"]').waitFor();
+  await expectSectionFeedback(page, 'sec-1', 'working');
+  assert.equal((await draft(page)).units.find(unit => unit.id === 'screen' || unit.fluid?.id === 'screen').sectionId, null);
+  assert.equal(await sentence(page, 'context').textContent(), previewText);
   assert.equal(requests.length, 1);
   assert.equal(requests[0].headers()['x-wordshift-token'], session.csrfToken);
   assert.deepEqual(requests[0].postDataJSON().sentences.map(s => [s.id, s.meaning]), [['context', [phrase]]]);
   release();
   await page.locator('[data-luna-status="done"]').waitFor();
+  await expectSectionFeedback(page, 'sec-1', 'done');
   assert.equal(await sentence(page, 'context').textContent(), rewrite);
   assert.equal(upstreamCalls.length, 2);
   assert(upstreamCalls.every(call => call.model === model));
@@ -148,12 +182,25 @@ test('one-click meaning protection survives squeeze preview, model rewrite, undo
   move = await startSectionDrag(page);
   await move(18);
   await page.mouse.up();
-  await page.locator('[data-luna-status="error"]').waitFor();
+  const failure = page.locator('[data-luna-status="error"][data-section-id="sec-1"]');
+  await failure.waitFor();
+  await expectSectionFeedback(page, 'sec-1', 'error');
+  assert.equal(await sentence(page, 'context').textContent(), previewText);
+  assert.equal(await sentence(page, 'screen').count(), 0);
+  const onShelf = shelf(page).locator('[data-idea="screen"]');
+  assert.match(await onShelf.innerText(), /squeezed out of Background/i);
+  // Reopen the saved draft independently so the original tab can also exercise Undo.
+  const reopened = await page.context().newPage();
+  await reopened.goto(appUrl);
+  assert.match(await shelf(reopened).locator('[data-idea="screen"]').innerText(), /squeezed out of Background/i);
+  assert.equal(await sentence(reopened, 'context').textContent(), previewText);
+  assert.deepEqual(await draft(reopened), await draft(page));
+  await reopened.close();
+  // A failed model call still leaves one undoable placement gesture.
+  await page.getByRole('button', { name: /Undo/ }).click();
   assert.equal(await sentence(page, 'context').textContent(), original);
-  assert.equal(await sentence(page, 'screen').count(), 1);
-  assert.equal(await shelf(page).locator('[data-idea]').count(), 1);
+  await sentence(page, 'screen').waitFor();
   rejectGeneration = false;
-
   move = await startSectionDrag(page);
   await move(18);
   await page.mouse.up();
@@ -186,7 +233,7 @@ test('one-click meaning protection survives squeeze preview, model rewrite, undo
 test('offline squeeze can be cancelled, committed and reversed from the compact section grip', async t => {
   const base = await listen(t, createServer());
   const page = await openPage(t, base);
-  await page.locator('[data-luna-status]').getByText('Connect a model', { exact: true }).waitFor();
+  await page.getByRole('button', { name: 'Connect a model', exact: true }).waitFor();
   const original = await draft(page);
   let move = await startSectionDrag(page);
   await move(18);
@@ -200,16 +247,301 @@ test('offline squeeze can be cancelled, committed and reversed from the compact 
   await move(18);
   await page.mouse.up();
   assert.equal(await shelf(page).locator('[data-idea]').count(), 2);
+  const squeezed = shelf(page).locator('[data-idea="context"]');
+  assert.match(await squeezed.innerText(), /squeezed out of Background/i);
+  await page.reload();
+  assert.match(await squeezed.innerText(), /squeezed out of Background/i);
   const grip = page.getByRole('slider', { name: /^Background (detail )?length$/ }).first();
   await grip.press('ArrowRight');
   await sentence(page, 'context').waitFor();
   assert.equal(await shelf(page).locator('[data-idea]').count(), 1);
 });
 
+test('moving cards keeps pin state and records the last actual section on the shelf', async t => {
+  const page = await openPage(t, await listen(t, createServer()), { width: 1280, height: 720 });
+  await page.getByText('Document', { exact: true }).click();
+  page.once('dialog', prompt => prompt.accept());
+  await page.getByRole('button', { name: /MRI grant/ }).click();
+  const validation = page.locator('[data-segment="sec-3"]');
+  const method = page.locator('[data-segment="sec-2"]');
+  const card = '[data-idea="unit-9"]'; // The grant's open-source toolkit starts on the shelf.
+  const onShelf = shelf(page).locator(card);
+  const inValidation = validation.locator(card);
+  const inMethod = method.locator(card);
+  const visibleCard = page.getByRole('button', { name: 'Show sentence · Open-source toolkit for 12 rural hospitals', exact: true });
+
+  await onShelf.dragTo(validation, { steps: 12 });
+  await inValidation.waitFor({ state: 'attached' });
+  assert.equal(await inValidation.getByRole('checkbox').isChecked(), false);
+  const before = await draft(page);
+  await visibleCard.dragTo(validation, { steps: 12 });
+  assert.deepEqual(await draft(page), before);
+  await visibleCard.dragTo(shelf(page), { steps: 12 });
+  assert.match(await onShelf.innerText(), /moved from Validation/i);
+  await page.reload();
+  assert.match(await onShelf.innerText(), /moved from Validation/i);
+
+  await onShelf.dragTo(validation, { steps: 12 });
+  await shelf(page).getByText('Displaced from Validation', { exact: true }).first().waitFor();
+  await inValidation.getByRole('checkbox').check();
+  await visibleCard.dragTo(method, { steps: 12 });
+  assert.equal(await inMethod.getByRole('checkbox').isChecked(), true);
+  await visibleCard.dragTo(shelf(page), { steps: 12 });
+  assert.match(await onShelf.innerText(), /moved from Graph Method/i);
+  assert.equal((await draft(page)).units.find(unit => unit.id === 'unit-9').solid, true);
+  await page.reload();
+  assert.match(await onShelf.innerText(), /moved from Graph Method/i);
+  await onShelf.dragTo(method, { steps: 12 });
+  assert.equal(await inMethod.getByRole('checkbox').isChecked(), true);
+});
+
+test('a bar card locates its manuscript sentence while its separate anchor control only changes placement protection', async t => {
+  const page = await openPage(t, await listen(t, createServer()), { width: 1280, height: 600 });
+  const label = 'Name-based room listings';
+  const card = page.getByRole('button', { name: 'Show sentence · ' + label, exact: true });
+  const pin = page.getByRole('checkbox', { name: 'Solid Core · ' + label, exact: true });
+  const line = sentence(page, 'context');
+  const length = page.getByRole('group', { name: 'Adjust one sentence' });
+  const text = await line.textContent();
+  const original = await draft(page);
+  await card.click();
+  async function assertSentenceLocated() {
+    await page.waitForFunction(() => {
+      const el = document.activeElement;
+      const rect = el.getBoundingClientRect();
+      return el.dataset.sentence === 'context' && el.dataset.located === 'true' &&
+        rect.top >= 0 && rect.bottom <= window.innerHeight;
+    });
+    assert.equal(await length.count(), 0);
+    assert.equal(await page.getByText('Keep during rewriting', { exact: true }).count(), 0);
+    assert.equal(await line.textContent(), text);
+  }
+  await assertSentenceLocated();
+  assert.deepEqual(await draft(page), original);
+  await pin.focus();
+  await pin.press('Space');
+  assert.equal(await pin.isChecked(), true);
+  assert.equal(await pin.evaluate(el => el === document.activeElement), true);
+  assert.equal(await line.getAttribute('data-verbatim'), null);
+  assert.equal(await page.locator('[data-protections-for="context"]').count(), 0);
+  assert.equal(await length.count(), 0);
+  await card.press('Enter');
+  await assertSentenceLocated();
+  assert.equal(await pin.isChecked(), true);
+  await page.getByRole('button', { name: /Undo/ }).click();
+  assert.equal(await pin.isChecked(), false);
+  assert.equal(await line.textContent(), text);
+  assert.equal(await line.getAttribute('data-verbatim'), null);
+  assert.equal(await page.locator('[data-protections-for="context"]').count(), 0);
+  await card.press('Shift+F10');
+  await page.getByLabel('Move idea', { exact: true }).selectOption('shelf');
+  const shelved = shelf(page).getByRole('button', { name: 'Move idea · ' + label, exact: true });
+  await shelved.waitFor();
+  await shelved.and(page.locator(':focus')).waitFor();
+  assert.equal(await line.count(), 0);
+  await shelved.click();
+  await page.getByLabel('Move idea', { exact: true }).selectOption('sec-1');
+  await card.and(page.locator(':focus')).waitFor();
+  assert.equal(await line.textContent(), text);
+  assert.equal(await pin.isChecked(), false);
+  await page.getByRole('button', { name: /Undo/ }).click();
+  await shelved.waitFor();
+  assert.equal(await line.count(), 0);
+});
+
+test('unprotected rewrites explain rejections and offer an out-of-range alternative for explicit use', async t => {
+  let generation = 0;
+  let mode = 'longer';
+  const counts = [];
+  const closer = [
+    { id: 'context', text: 'Libraries list study rooms by name, although students may prefer one near their next class on campus.' },
+    { id: 'screen', text: 'Mobile readers compare room names, floors, and seat counts while remembering which options they have already checked.' }
+  ];
+  const upstream = http.createServer(async (req, res) => {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const body = JSON.parse(Buffer.concat(chunks));
+    const input = JSON.parse(body.messages.find(m => m.role === 'user').content);
+    let result;
+    if (input.checks) {
+      result = { checks: [], wordings: input.wordings.map(s => ({ id: s.id, valid: true, issue: '' })) };
+    } else if (mode === 'closer') {
+      result = {
+        sentences: [{ id: 'context', text: closer[0].text.replace('Libraries list', 'Campus libraries often list') }, closer[1]],
+        alternatives: [{ sentences: closer }]
+      };
+    } else if (mode === 'missing') {
+      result = { sentences: [] };
+    } else {
+      // Each new attempt expands farther, although the user asked to compress.
+      generation++;
+      const sentences = input.editable.map(s => ({ id: s.id, text: Array(generation + 1).fill(s.text).join(' ') }));
+      counts.push(sentences.reduce((sum, s) => sum + count(s.text), 0));
+      result = { sentences };
+    }
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify(result) } }] }));
+  });
+  const providerUrl = await listen(t, upstream);
+  const base = await listen(t, createServer());
+  await connectProvider(base, providerUrl);
+  const page = await openPage(t, base);
+  await page.getByRole('button', { name: model + ' · ready', exact: true }).waitFor();
+  const original = await draft(page);
+  const wording = await page.locator('[data-sentence]').allTextContents();
+  async function compress() {
+    const requested = page.waitForRequest(req => new URL(req.url()).pathname === '/api/fluid-rewrite');
+    const finished = page.waitForResponse(res => new URL(res.url()).pathname === '/api/fluid-rewrite');
+    const move = await startSectionDrag(page);
+    await move(28);
+    await page.mouse.up();
+    const body = (await requested).postDataJSON();
+    assert(body.sentences.every(s => !s.exact && !s.phrases.length && !s.meaning.length));
+    await finished;
+    return body.targetWords;
+  }
+  async function rejectedRewrite() {
+    const target = await compress();
+    const status = page.locator('[data-luna-status="error"]');
+    await status.waitFor();
+    assert.deepEqual(await draft(page), original);
+    assert.deepEqual(await page.locator('[data-sentence]').allTextContents(), wording);
+    const details = status.getByRole('button', { name: /Rewrite details/ });
+    if (await details.getAttribute('aria-expanded') === 'false') await details.click();
+    const message = await status.innerText();
+    assert.doesNotMatch(await page.getByRole('banner').innerText(), /closest candidate|shorten|rewrite failed/i);
+    assert.match(message, new RegExp('target: ' + target + ' words', 'i'));
+    return message;
+  }
+  let message = await rejectedRewrite();
+  assert(counts.length > 1 && counts[0] < counts.at(-1));
+  assert.match(message, new RegExp('closest candidate: ' + Math.min(...counts) + ' words', 'i'));
+  assert.match(message, /direction|shorten|compress|longer/i);
+  assert.doesNotMatch(message, /keeping the sentence protections/i);
+  mode = 'missing';
+  message = await rejectedRewrite();
+  assert.match(message, /closest candidate: unavailable/i);
+  assert.match(message, /missing|set of.*sentences|incomplete|number of sentences/i);
+  mode = 'closer';
+  const target = await compress();
+  const delta = closer.reduce((sum, s) => sum + count(s.text), 0) - target;
+  assert(delta > 5); // Outside both the normal tolerance and the former five-word fallback.
+  const offer = page.locator('[data-luna-status="offered"]');
+  await offer.waitFor();
+  assert.deepEqual(await page.locator('[data-sentence]').allTextContents(), wording);
+  assert.deepEqual(await draft(page), original);
+  assert.equal(await page.getByRole('button', {name:'Undo',exact:true}).isEnabled(),false);
+  const details = offer.getByRole('button', { name: /Rewrite details/ });
+  if (await details.getAttribute('aria-expanded') === 'false') await details.click();
+  const length=target+delta;
+  assert.match(await offer.innerText(),new RegExp('closest verified wording is '+length+' words','i'));
+  await offer.getByRole('button', {name:'Use '+length+'-word alternative'}).click();
+  await page.locator('[data-luna-status="done"]').waitFor();
+  for (const row of closer) assert.equal(await sentence(page, row.id).textContent(), row.text);
+  await page.getByRole('button', { name: /Undo/ }).click();
+  assert.deepEqual(await page.locator('[data-sentence]').allTextContents(), wording);
+});
+
+test('independent rewrites finish out of order and undo follows gesture order', async t => {
+  const url = await listen(t, createServer());
+  await connectProvider(url, await listen(t, http.createServer((req, res) => res.writeHead(503).end())));
+  const page = await openPage(t, url);
+  await page.getByRole('button', { name: model + ' · ready', exact: true }).waitFor();
+  const received = new EventEmitter();
+  await page.route('**/api/fluid-rewrite', route => { received.emit('rewrite', route); });
+  async function resize(name, key) {
+    const waiting = once(received, 'rewrite', { signal: AbortSignal.timeout(8000) });
+    await page.getByRole('slider', { name: name + ' length', exact: true }).press(key);
+    const [route] = await waiting;
+    assert.equal(route.request().postDataJSON().sectionTitle, name);
+    return route;
+  }
+  async function finish(route, text) {
+    const input = route.request().postDataJSON();
+    const sentences = input.sentences.map((row, i) => ({ id: row.id, text: text[i] }));
+    const actualWords = sentences.reduce((sum, row) => sum + count(row.text), 0);
+    await route.fulfill({ json: { model, targetWords: input.targetWords, actualWords, sentences, verifiedMeanings: 0 } });
+    await sentence(page, sentences[0].id).filter({ hasText: sentences[0].text }).waitFor();
+  }
+  const bg = sentence(page, 'context'), result = sentence(page, 'outcome');
+  const originalBackground = await bg.textContent(), originalResults = await result.textContent();
+  const background = await resize('Background', 'Shift+ArrowLeft');
+  const results = await resize('Results', 'Shift+ArrowLeft');
+  await page.locator('[data-luna-status="working"][data-section-id="sec-1"]').waitFor();
+  await page.locator('[data-luna-status="working"][data-section-id="sec-3"]').waitFor();
+  await expectSectionFeedback(page, 'sec-1', 'working');
+  await expectSectionFeedback(page, 'sec-3', 'working');
+  await page.getByRole('button',{name:model+' · Generating (2)',exact:true}).waitFor();
+  const pendingHint=id=>page.locator('[data-sentence="'+id+'"] + [data-pending-wording]');
+  await pendingHint('context').waitFor();
+  await pendingHint('outcome').waitFor();
+  assert.equal(await bg.textContent(),originalBackground);
+  const newResults = ['With the map eighteen students found their intended room on their first attempt, versus twelve with the list in this simulation.', 'Students could scan seats with the list and judge distance using the map.'];
+  const newBackground = ['Campus libraries often list study rooms by name, while students prefer rooms near their next class.', 'Phone users compare room names, floors and seat counts while remembering the rooms they have checked.'];
+  await finish(results, newResults);
+  await page.locator('[data-luna-status="working"][data-section-id="sec-1"]').waitFor();
+  await expectSectionFeedback(page, 'sec-3', 'done');
+  assert.equal(await pendingHint('outcome').count(),0);
+  await pendingHint('context').waitFor();
+  assert.equal(await result.getAttribute('data-wording-updated'),'true');
+  const resultsStatus=page.locator('[data-luna-status="done"][data-section-id="sec-3"]');
+  const firstCut=result.locator('[data-rewrite-cut]').first();
+  assert.equal(await firstCut.isVisible(),false);
+  await resultsStatus.getByRole('button',{name:/Rewrite details/}).click();
+  await resultsStatus.getByText('Compare this rewrite',{exact:true}).click();
+  await firstCut.waitFor();
+  assert.ok(await result.locator('[data-rewrite-add]').count()>0);
+  assert.equal(await result.textContent(),newResults[0]);
+  await page.getByRole('button',{name:model+' · Generating',exact:true}).waitFor();
+  await expectSectionFeedback(page, 'sec-1', 'working');
+  await finish(background, newBackground);
+  assert.equal(await result.textContent(), newResults[0]);
+  const undo = page.getByRole('button', { name: /Undo/ });
+  await undo.click();
+  assert.equal(await result.textContent(), originalResults);
+  assert.equal(await bg.textContent(), newBackground[0]);
+  await undo.click();
+  assert.equal(await bg.textContent(), originalBackground);
+
+  const unavailable = await resize('Background', 'Shift+ArrowLeft');
+  const unaffected = await resize('Results', 'Shift+ArrowLeft');
+  await unavailable.fulfill({ status: 503, json: { error: { message: 'The model is unavailable.' } } });
+  await page.locator('[data-luna-status="error"][data-section-id="sec-1"]').waitFor();
+  await expectSectionFeedback(page, 'sec-1', 'error');
+  await expectSectionFeedback(page, 'sec-3', 'working');
+  assert.equal(await pendingHint('context').count(),0);
+  assert.equal(await bg.locator('[data-rewrite-cut],[data-rewrite-add]').count(),0);
+  await pendingHint('outcome').waitFor();
+  await finish(unaffected, newResults);
+  assert.equal(await bg.textContent(), originalBackground);
+  await undo.click();
+  assert.equal(await result.textContent(), originalResults);
+
+  // A later drag in the same section owns its wording even if an older reply arrives last.
+  const older = await resize('Background', 'Shift+ArrowLeft');
+  const current = await resize('Background', 'Shift+ArrowRight');
+  const expanded = ['Campus libraries often list study rooms by their names, although students choosing rooms may care much more about finding one near the classroom where their next class takes place.', 'On a small phone screen they must compare room names, floors, and numbers of seats while remembering which rooms they have already checked.'];
+  await finish(current, expanded);
+  await older.fulfill({ json: { error: { message: 'Superseded response' } }, status: 503 });
+  await page.locator('[data-luna-status="done"][data-section-id="sec-1"]').waitFor();
+  assert.equal(await bg.textContent(), expanded[0]);
+  assert.equal(await page.getByText('Superseded response', { exact: true }).count(), 0);
+  await page.reload();
+  assert.equal(await bg.textContent(), expanded[0]);
+
+  const pending = await resize('Results', 'Shift+ArrowLeft');
+  await undo.click();
+  await page.locator('[data-luna-status="working"][data-section-id="sec-3"]').waitFor({ state: 'hidden' });
+  await pending.fulfill({ status: 503, json: { error: { message: 'Late response after Undo' } } });
+  assert.equal(await result.textContent(), originalResults);
+  assert.equal(await page.locator('[data-luna-status="error"][data-section-id="sec-3"]').count(), 0);
+  assert.equal(await page.locator('[data-resize-feedback="sec-3"],[data-prose-feedback][data-for-section="sec-3"]').count(), 0);
+});
+
 test('changing the ruler and inserting a shelf idea between sections preserve the manuscript', async t => {
   const base = await listen(t, createServer());
   const page = await openPage(t, base);
-  await page.locator('[data-luna-status]').getByText('Connect a model', { exact: true }).waitFor();
+  await page.getByRole('button', { name: 'Connect a model', exact: true }).waitFor();
   const originalLines = await page.locator('[data-sentence]').allTextContents();
   const requests = [];
   page.on('request', req => { if (new URL(req.url()).pathname === '/api/fluid-rewrite') requests.push(req); });
@@ -255,8 +587,7 @@ test('changing the ruler and inserting a shelf idea between sections preserve th
   const titles = inserted.sections.map(section => section.title);
   assert.deepEqual(titles.filter((_, i) => i !== 2), ['Background', 'Methods', 'Results', 'Conclusion']);
   const title = titles[2];
-  await page.getByRole('button', { name: 'Section order', exact: true }).click();
-  await page.getByRole('button', { name: 'Move ' + title + ' earlier', exact: true }).click();
+  await page.locator('[data-section-heading]').filter({ hasText: title }).press('ArrowLeft');
   const reordered = (await draft(page)).sections.map(section => section.title);
   assert.deepEqual(reordered, ['Background', title, 'Methods', 'Results', 'Conclusion']);
   await page.getByRole('button', { name: /Undo/ }).click();
@@ -272,12 +603,65 @@ test('changing the ruler and inserting a shelf idea between sections preserve th
   assert.equal(requests.length, 0);
 });
 
+test('dragging a section heading reorders its sentences only on a valid bar drop', async t => {
+  const page = await openPage(t, await listen(t, createServer()));
+  const first = page.locator('[data-section-heading="sec-1"]');
+  const lastSegment = page.locator('[data-segment="sec-4"]');
+  await first.waitFor();
+  const original = await draft(page);
+  const sentenceOrder = () => page.locator('[data-sentence]').evaluateAll(nodes => nodes.map(el => el.dataset.sentence));
+  const firstIdeas = await page.locator('[data-segment="sec-1"] [data-idea]').evaluateAll(nodes => nodes.map(el => el.dataset.idea));
+  const before = await sentenceOrder();
+  const moved = before.slice(firstIdeas.length).concat(firstIdeas);
+  const initialShelf = await shelf(page).locator('[data-idea]').allInnerTexts();
+  const targetBox = await lastSegment.boundingBox();
+  const dropAfter = { x: Math.round(targetBox.width * 0.75), y: Math.round(targetBox.height * 0.5) };
+  await first.dragTo(shelf(page), { steps: 12 });
+  assert.deepEqual(await draft(page), original);
+  await first.dragTo(lastSegment, { targetPosition: dropAfter, steps: 12 });
+  assert.deepEqual((await draft(page)).sections.map(s => s.title), ['Methods', 'Results', 'Conclusion', 'Background']);
+  assert.deepEqual(await sentenceOrder(), moved);
+  assert.deepEqual(await shelf(page).locator('[data-idea]').allInnerTexts(), initialShelf);
+  await page.getByRole('button', { name: /Undo/ }).click();
+  assert.deepEqual((await draft(page)).sections.map(s => s.title), original.sections.map(s => s.title));
+  assert.deepEqual(await shelf(page).locator('[data-idea]').allInnerTexts(), initialShelf);
+  assert.deepEqual(await sentenceOrder(), before);
+});
+
+test('a small fifth section exposes its card and length where the writer dropped it', async t => {
+  const url = await listen(t, createServer());
+  const page = await openPage(t, url);
+  const onShelf = shelf(page).locator('[data-idea="order"]');
+  await onShelf.dragTo(page.locator('[data-tail]'), { steps: 12 });
+  const fifth = (await draft(page)).sections.at(-1);
+  assert.equal(fifth.title, 'Discussion');
+  const id = fifth.id.replace(/^section-/, 'sec-');
+  const segment = page.locator('[data-segment="' + id + '"]');
+  await segment.getByRole('button', { name: 'Show sentence · Interface order' }).waitFor();
+  assert.match(await segment.innerText(), /Discussion|Discu/);
+  const grip = segment.getByRole('slider', { name: 'Discussion length', exact: true });
+  assert.equal(await grip.getAttribute('aria-valuenow'), '14');
+  await page.setViewportSize({ width: 390, height: 844 });
+  const open = segment.getByRole('button', { name: 'Inspect section 5: Discussion', exact: true });
+  await open.click();
+  const detail = page.getByRole('region', { name: 'Discussion details' });
+  const card = detail.getByRole('button', { name: 'Show sentence · Interface order' });
+  await card.waitFor();
+  assert.equal(await detail.getByRole('slider', { name: 'Discussion detail length' }).getAttribute('aria-valuenow'), '14');
+  await page.keyboard.press('Escape');
+  await detail.waitFor({ state: 'hidden' });
+  await open.press('Enter');
+  await card.dragTo(shelf(page), { steps: 12 });
+  assert.match(await onShelf.innerText(), /Moved from Discussion/);
+  assert.equal((await draft(page)).sections.length, 4);
+});
+
 test('the manuscript grip locks direction and anchors an idea without locking its wording', async t => {
   const base = await listen(t, createServer());
   const page = await openPage(t, base);
-  await page.getByText('Connect a model', { exact: true }).first().waitFor();
+  await page.getByRole('button', { name: 'Connect a model', exact: true }).waitFor();
   const handle = page.locator('[data-sentence-handle="context"]');
-  const pinned = page.locator('[data-idea="context"] [title^="Solid Core"]');
+  const pin = page.getByRole('checkbox', { name: 'Solid Core · Name-based room listings' });
   const line = sentence(page, 'context');
   const original = await line.textContent();
   const initial = await draft(page);
@@ -300,19 +684,18 @@ test('the manuscript grip locks direction and anchors an idea without locking it
   await page.keyboard.press('Escape');
   await page.mouse.up();
   assert.deepEqual(await draft(page), initial);
-  assert.equal(await pinned.count(), 0);
+  assert.equal(await pin.isChecked(), false);
 
   move = await grab();
   await move(1, -15);
   await move(-72, -34);
   await page.mouse.up();
-  await pinned.waitFor();
+  assert.equal(await pin.isChecked(), true);
   assert.equal(await line.textContent(), original);
   assert.equal(await page.getByRole('group', { name: 'Adjust one sentence' }).count(), 0);
   await page.reload();
-  await pinned.waitFor();
-  const card = page.locator('[data-idea="context"]');
-  await card.click();
+  assert.equal(await pin.isChecked(), true);
+  await handle.click();
   await page.getByRole('button', { name: /Add a longer wording/ }).click();
   const editor = page.getByRole('dialog', { name: 'Add a longer wording' });
   const longer = original + ' Some students also compare walking distances before booking.';
@@ -324,18 +707,17 @@ test('the manuscript grip locks direction and anchors an idea without locking it
   await move(-90, -64);
   await page.mouse.up();
   await page.waitForFunction(old => document.querySelector('[data-sentence="context"]').textContent === old, original);
-  assert.equal(await pinned.count(), 1);
+  assert.equal(await pin.isChecked(), true);
   await page.getByRole('button', { name: /Undo/ }).click();
   assert.equal(await line.textContent(), longer);
   await page.getByRole('button', { name: /Undo/ }).click();
   assert.equal(await line.textContent(), original);
-  assert.equal(await pinned.count(), 1);
+  assert.equal(await pin.isChecked(), true);
 
-  await card.click();
-  await page.getByRole('button', { name: 'Unpin idea' }).click();
-  assert.equal(await pinned.count(), 0);
+  await pin.uncheck();
+  assert.equal(await pin.isChecked(), false);
   await handle.press('ArrowUp');
-  await pinned.waitFor();
+  assert.equal(await pin.isChecked(), true);
   const anchoredDraft = await draft(page);
   const squeeze = await startSectionDrag(page);
   await squeeze(5);
@@ -346,7 +728,7 @@ test('the manuscript grip locks direction and anchors an idea without locking it
   await page.mouse.up();
   assert.deepEqual(await draft(page),anchoredDraft);
   await page.getByRole('button', { name: /Undo/ }).click();
-  await pinned.waitFor({ state: 'detached' });
+  assert.equal(await pin.isChecked(), false);
   assert.equal(await line.textContent(), original);
   assert.equal(requests.length, 0);
 });

@@ -36,6 +36,7 @@ test('squeezing past compact wording preserves ordinary prose and keeps its sour
   assert.equal(D.workingText(next,'section-1').trim(),fixed);
   assert.equal(next.units.find(x=>x.id==='unit-1').sectionId,null);
   assert.equal(next.units.find(x=>x.id==='unit-1').omissions[0].text,full);
+  assert.deepEqual(next.units.find(x=>x.id==='unit-1').fluid.shelfOrigin,{kind:'squeeze',sectionId:'sec-1',title:'Background'});
   assert.equal(D.counts(next).accepted,D.counts(state).accepted);
 });
 
@@ -61,12 +62,16 @@ test('moving a card between sections preserves whether it is solid', () => {
   }
 });
 
-test('a shelf drop displaces destination wording only and anchors the incoming block', () => {
-  const state=fixture(), next=Bar.move(state,'unit-2','section-1');
+test('a shelf drop displaces destination wording and keeps the incoming block soft', () => {
+  const state=D.updateUnit(fixture(),'unit-1',{variants:['','','',full]});
+  const next=Bar.move(state,'unit-2','section-1');
   assert.ok(D.workingText(next,'section-1').includes(spare));
   assert.ok(!D.workingText(next,'section-1').includes(full));
   assert.equal(D.workingText(next,'section-2'),D.workingText(state,'section-2'));
-  assert.equal(next.units.find(u=>u.id==='unit-2').solid,true);
+  assert.equal(Boolean(next.units.find(u=>u.id==='unit-2').solid),false);
+  const removed=next.units.find(u=>u.id==='unit-1');
+  assert.equal(removed.sectionId,null);
+  assert.deepEqual(removed.fluid.shelfOrigin,{kind:'displaced',sectionId:'sec-1',title:'Background'});
   assert.equal(next.units.find(u=>u.id==='unit-2').priority,'flexible');
   assert.equal(next.budget,state.budget);
 });
@@ -82,15 +87,24 @@ test('forming a section and packing its card stay together, or fail without affe
 });
 
 test('a physical core resists squeeze but can be explicitly returned without changing its rewrite policy', () => {
-  const state=Bar.move(fixture(),'unit-2','section-1');
+  const state=D.updateUnit(Bar.move(fixture(),'unit-2','section-1'),'unit-2',{solid:true});
   const squeezed=Bar.resize(state,'section-1',-100);
   assert.equal(squeezed.units.find(u=>u.id==='unit-2').sectionId,'section-1');
   const returned=Bar.move(squeezed,'unit-2',null).units.find(u=>u.id==='unit-2');
   assert.equal(returned.sectionId,null);
-  assert.equal(Boolean(returned.solid),false);
+  assert.equal(returned.solid,true);
+  assert.deepEqual(returned.fluid.shelfOrigin,{kind:'manual',sectionId:'sec-1',title:'Background'});
   assert.equal(returned.priority,'flexible');
   const required=D.updateUnit(state,'unit-2',{priority:'required'});
   assert.throws(()=>Bar.move(required,'unit-2',null),/required/i);
+});
+
+test('new sections cannot reuse the original section ID of a shelf item', () => {
+  let state=D.addUnit(fixture(),{sectionId:'section-2',text:'Students completed both tasks.'});
+  state=D.removeSection(state,'section-2');
+  const origin=state.units.find(unit=>unit.id==='unit-3').fluid.shelfOrigin;
+  assert.deepEqual(origin,{kind:'manual',sectionId:'sec-2',title:'Methods'});
+  assert.equal(D.addSection(D.validate(JSON.parse(D.serialize(state)))).sections.at(-1).id,'section-3');
 });
 
 test('a destination fits shorter incoming wording before ejecting resident findings', () => {

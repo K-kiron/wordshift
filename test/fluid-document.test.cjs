@@ -138,3 +138,24 @@ test('a manually shelved rewrite keeps its actual wording after reload',()=>{
   assert.equal(again.initial.catalog.study.shelfText,d.catalog.study.shelfText);
   assert.equal(again.project().units[0].anchor,d.catalog.study.shelfText);
 });
+
+test('shelf protection and the actual source section survive export and reimport',()=>{
+  const store=memory(),session=open(store,seed,hydrate),draft=session.initial;
+  const block=draft.catalog.study,source=block.sourceText;
+  block.solid=true;
+  block.shelfText=source;
+  block.shelfOrigin={kind:'manual',sectionId:'sec-1',title:'Validation'};
+  block.protection={facts:['simulation'],phrases:['saved time'],exact:source,reference:source,referenceFacts:['simulation']};
+  block.authorFacts=[{id:'simulation',label:'Simulated result',tiers:[0],authoredText:source}];
+  draft.sections[0].title='Validation';
+  draft.shelfIds=['study'];draft.sections[0].blockIds=[];
+  session.save(draft);
+  const saved=D.serialize(session.project());
+  const reopened=open(memory(saved),seed,hydrate).initial.catalog.study;
+  assert.equal(reopened.solid,true);
+  assert.equal(reopened.protection.exact,source);
+  assert.deepEqual(reopened.protection.phrases,['saved time']);
+  assert.deepEqual(reopened.protection.facts,['simulation']);
+  assert.deepEqual(reopened.shelfOrigin,block.shelfOrigin);
+  assert.equal(reopened.unplacedNote,false);
+});

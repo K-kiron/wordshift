@@ -10,7 +10,7 @@
   const words = D.count;
   const workingText = (project, sec) => project.draft?.sections.find(s => s.id === sec.id)?.text ?? sec.text;
   const labelFor = text => text.length > 52 ? text.slice(0, 50) + '…' : text;
-  const keys = ['sourceText','shelfText','tiers','extraWordings','extraFacts','authorFacts','protection','squeezedFrom','priority','lastSectionKey','originSectionKey'];
+  const keys = ['sourceText','shelfText','tiers','extraWordings','extraFacts','authorFacts','protection','squeezedFrom','shelfOrigin','priority','lastSectionKey','originSectionKey'];
 
   function open(storage, initialStudyDraft, hydrate, factsFor = block => block.authorFacts || []) {
     let saved = storage.getItem(STORAGE);
@@ -37,10 +37,16 @@
         const tiers = [...new Set([...(meta.tiers || []), ...(unit?.variants || []), sourceText].filter(Boolean))];
         const block = {...meta,id,label:unit?.label || labelFor(sourceText),sourceText,priority,tiers,
           lastSectionKey:theme ?? meta.lastSectionKey ?? null,originSectionKey:meta.originSectionKey || theme,
-          solid:Boolean(unit?.solid),nativeChecked:true,unplacedNote:!theme && !meta.squeezedFrom,reframedLead:{}};
+          solid:Boolean(unit?.solid),nativeChecked:true,unplacedNote:!theme && !meta.squeezedFrom && !meta.shelfOrigin,reframedLead:{}};
         delete block.position;
-        if(theme){delete block.squeezedFrom;delete block.shelfText;}
-        else block.shelfText=text;
+        if(theme){delete block.squeezedFrom;delete block.shelfText;delete block.shelfOrigin;}
+        else {
+          block.shelfText=text;
+          if (!block.shelfOrigin && block.squeezedFrom) {
+            const source=raw.sections.find(section=>fluidId(section.id)===block.squeezedFrom.sectionId);
+            if (source) block.shelfOrigin={kind:'squeeze',sectionId:fluidId(source.id),title:source.title};
+          }
+        }
         // A reviewed wording or imported alternative remains selectable even before another model request.
         block.extraWordings = [...new Set([...(meta.extraWordings || []), text].filter(t => !tiers.includes(t)))];
         const p = {facts:[],phrases:[],exact:'',reference:'',referenceFacts:[],...meta.protection};
@@ -175,7 +181,7 @@
         unit.priority = (p.facts || []).length ? 'required' : former?.priority === 'optional' ? 'optional' : 'flexible';
         unit.keepPhrase = protectedPhrases.find(q => unit.variants[unit.level].includes(q) && unit.variants[3].includes(q)) || '';
         unit.locked = Boolean(exact);
-        if(block.solid && sectionId) unit.solid=true;else delete unit.solid;
+        if(block.solid) unit.solid=true;else delete unit.solid;
         unit.fluid = {...Object.fromEntries(keys.filter(k=>block[k]!==undefined).map(k=>[k,block[k]])),id,sourceText:source,position};
         // Each fact checked in this wording is available when it is reopened or exported.
         const annotated = factsFor(block);

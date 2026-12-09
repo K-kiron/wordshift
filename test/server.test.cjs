@@ -55,7 +55,9 @@ test('fluid edits use the saved model, shared token, and private connection with
     res.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify({ sentences: [{ id: 's1', text: 'Rooms have seats.' }] }) } }] }));
   });
   const body = { scope: 'sentence', targetWords: 3, sentences: [{ id: 's1', text: 'These rooms always have several seats.' }] };
-  assert.equal((await api('/api/fluid-rewrite', { body })).status, 409);
+  const disconnected = await api('/api/fluid-rewrite', { body });
+  assert.equal(disconnected.status, 409);
+  assert.deepEqual(disconnected.data.error.details, { targetWords: 3, closestWords: null, reason: 'connection_required' });
   await api('/api/connection', { method: 'PUT', body: connection });
   assert.equal((await api('/api/fluid-rewrite', { body, extraHeaders: { 'X-WordShift-Token': '' } })).status, 403);
   assert.equal((await api('/api/fluid-rewrite', { body: { ...body, targetWords: 0 } })).status, 400);
@@ -66,6 +68,13 @@ test('fluid edits use the saved model, shared token, and private connection with
   assert.equal(result.data.actualWords, 3);
   assert.equal(requests[0].model, connection.model);
   assert.equal(JSON.stringify(result.data).includes(connection.apiKey), false);
+  const sameLength = await api('/api/fluid-rewrite', { body: {
+    ...body, targetWords: 6, sentences: [{ id: 's1', text: 'Rooms have seats.' }]
+  } });
+  assert.equal(sameLength.status, 422);
+  assert.deepEqual(sameLength.data.error.details, { targetWords: 6, closestWords: 3, reason: 'resize_direction' });
+  assert.match(sameLength.data.error.message, /stayed at the current length/);
+  assert.doesNotMatch(sameLength.data.error.message, /protect/i);
 });
 
 test('mutations require the session token and actual same origin; hostile hosts cannot read session', async t => {

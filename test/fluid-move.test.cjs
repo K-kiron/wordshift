@@ -2,7 +2,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const D = require('../web/document.js');
 globalThis.WordShiftDocument = D;
-const {computeSectionHydration, dropPlan, shelfWording} = require('../web/fluid/model.ts');
+const {computeSectionHydration, dropPlan, shelfOrigin, shelfWording, squeeze} = require('../web/fluid/model.ts');
 
 function block(id, texts, attributes = {}) {
   return {id, label:id, sourceText:texts[0], tiers:texts, priority:25, solid:false, ...attributes};
@@ -43,6 +43,7 @@ test('dragging a sentence to an intermediate new section preserves its 21 words 
   assert.deepEqual(draft.sections.map(s => s.id), ['sec-1','sec-new','sec-2']);
   assert.deepEqual(lines(draft, 'sec-new'), {screen:full});
   assert.equal(draft.sections[1].budgetWords, 21);
+  assert.equal(draft.catalog.screen.solid,false);
   assert.deepEqual(lines(draft, 'sec-1'), {left:'Keep this.'});
   assert.deepEqual(lines(draft, 'sec-2'), {right:'Stay here.'});
   assert.equal(draft.wordLimit, 170);
@@ -59,6 +60,7 @@ test('moving into an existing section grows it by the actual sentence length and
   assert.equal(draft.sections[1].budgetWords, 23);
   assert.deepEqual(lines(draft, 'sec-1'), {left:'Keep this.'});
   assert.deepEqual(draft.catalog.screen.protection, protection);
+  assert.equal(draft.catalog.screen.solid,false);
 });
 
 test('manual shelf and return retain the chosen wording and count even with alternatives', () => {
@@ -101,7 +103,46 @@ test('shelf exchange displaces a soft donor at its displayed wording and respect
   ]};
   const {draft, removed} = move(base, 'incoming', null, {type:'section',sectionId:'sec-1'});
   assert.deepEqual(removed, ['donor']);
+  assert.deepEqual(shelfOrigin(draft.catalog.donor,draft.sections),{kind:'displaced',sectionId:'sec-1',title:'sec-1'});
+  assert.equal(draft.catalog.incoming.solid,false);
   assert.deepEqual(draft.shelfIds, ['donor']);
   assert.deepEqual(lines(draft, 'sec-1'), {anchor:'Locked text.', incoming:'We add this.'});
   assert.equal(shelfWording(draft.catalog.donor).text, 'Original text illustrated.');
+});
+
+test('only explicit anchoring makes a block solid, and placement preserves existing rules', () => {
+  const base=manuscript();
+  base.catalog.screen.protection={phrases:['seat counts']};
+  assert.equal(move(base,'screen','sec-1',{type:'section',sectionId:'sec-1'}),null);
+  const pulled=dropPlan(base,{blockId:'screen',fromSectionId:'sec-1',originZone:'manuscript',startY:50},null,10,'sec-3');
+  assert.equal(pulled.anchor,'screen');
+  for(const draft of [base,pulled.draft]){
+    const expected=draft.catalog.screen;
+    const cross=move(draft,'screen','sec-1',{type:'section',sectionId:'sec-2'});
+    const shelf=move(cross.draft,'screen','sec-2',{type:'shelf'});
+    const inserted=move(shelf.draft,'screen',null,{type:'gap',beforeId:'sec-2'});
+    for(const result of [cross,shelf,inserted]){
+      assert.equal(result.anchor,null);
+      assert.equal(result.draft.catalog.screen.solid,expected.solid);
+      assert.deepEqual(result.draft.catalog.screen.protection,expected.protection);
+    }
+    assert.deepEqual(shelfOrigin(shelf.draft.catalog.screen,shelf.draft.sections),{kind:'manual',title:'sec-2',sectionId:'sec-2'});
+    assert.equal(shelfOrigin(inserted.draft.catalog.screen,inserted.draft.sections),null);
+  }
+});
+
+test('squeeze provenance follows its section ID, keeps its title after removal, and clears on restore', () => {
+  const base=manuscript();
+  base.sections[0].title='Study design';
+  const shrunk=squeeze(base,'sec-1',0).draft;
+  const block=shrunk.catalog.screen;
+  const origin={kind:'squeeze',title:'Study design',sectionId:'sec-1'};
+  assert.deepEqual(shelfOrigin(block,[]),origin);
+  assert.deepEqual(shelfOrigin(block,[{id:'sec-1',title:'Methods'}]),{...origin,title:'Methods'});
+  const legacy={...block,shelfOrigin:undefined};
+  assert.deepEqual(shelfOrigin(legacy,base.sections),origin);
+  assert.equal(shelfOrigin(legacy,[]),null);
+  assert.equal(shelfOrigin({...legacy,squeezedFrom:undefined},base.sections),null);
+  const restored=squeeze(shrunk,'sec-1',100).draft;
+  assert.equal(shelfOrigin(restored.catalog.screen,restored.sections),null);
 });

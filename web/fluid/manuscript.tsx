@@ -9,7 +9,7 @@ import {
   Sparkles,
   Layers
 } from 'lucide-react';
-import { DEFAULT_WORD_LIMIT, SCALE_MAX_BASE, SECTION_THEMES, ContentBlock, createInitialCatalog, createInitialSections, INITIAL_SHELF_IDS, buildCustomBlock, countWords, studySources, factOptions, allowedWordings, preservation, hasRequirements, phraseRetained, isProtected, Wording, shelfWording, computeSectionHydration, pickNextSectionSpec, cues, total, soft, deltaLabel, omitted, restorableIdeas, squeeze, densityLabel, dropPlan, sentencePatch, lengthChoices, liveSentenceBounds, liveSectionBounds, nearestWording } from './model';
+import { DEFAULT_WORD_LIMIT, SCALE_MAX_BASE, SECTION_THEMES, ContentBlock, createInitialCatalog, createInitialSections, INITIAL_SHELF_IDS, buildCustomBlock, countWords, studySources, factOptions, allowedWordings, preservation, hasRequirements, phraseRetained, Wording, shelfOrigin, shelfWording, computeSectionHydration, pickNextSectionSpec, cues, total, soft, deltaLabel, omitted, restorableIdeas, squeeze, densityLabel, dropPlan, sentencePatch, lengthChoices, liveSentenceBounds, liveSectionBounds, nearestWording } from './model';
 import { WordingEditor, BudgetFlag, BudgetEditor, PreservationEditor, HighlightedWording, SentenceProtections, ManuscriptSelection } from './editors';
 
 import { DocumentTools } from './document-tools';
@@ -50,8 +50,8 @@ export default function App({session}) {
   // Ghost input state on the Top Shelf (Enter key drops new pebble onto desk)
   const [ghostInput, setGhostInput] = useState('');
   const customCounterRef=useRef(1+Math.max(0,...Object.keys(session.initial.catalog).map(id=>Number(/^custom-(\d+)$/.exec(id)?.[1])||0)));
-  const [initialSectionIndex]=useState(()=>Math.max(0,...session.project().sections.map(s=>Number(/^section-(\d+)$/.exec(s.id)?.[1])||0)));
-  const secIdCounterRef=useRef(1+initialSectionIndex);
+  const [nextSection]=useState(()=>(window as any).WordShiftDocument.nextSectionNumber(session.project()));
+  const secIdCounterRef=useRef(nextSection);
 
   // Micro-coach banner state (tracks completed spatial gestures!)
   const [coachCollapsed, setCoachCollapsed] = useState(false);
@@ -165,8 +165,7 @@ export default function App({session}) {
     cancelLuna();setSectionPreview(null);setLivePreview(null);setLastRewrite([]);setLunaStatus({state:'idle',message:''});
     setStorageError('');setInspect(null);setResizeId(null);setExpandBlock(null);setGuideSec(null);
     setHistory(h=>[...h.slice(-39),before]);previousEdit.current=null;
-    const maxSection=Math.max(0,...session.project().sections.map(s=>Number(/^section-(\d+)$/.exec(s.id)?.[1])||0));
-    secIdCounterRef.current=Math.max(secIdCounterRef.current,1+maxSection);
+    secIdCounterRef.current=Math.max(secIdCounterRef.current,(window as any).WordShiftDocument.nextSectionNumber(session.project()));
     const maxCustom=Math.max(0,...Object.keys(draft.catalog).map(id=>Number(/^custom-(\d+)$/.exec(id)?.[1])||0));
     customCounterRef.current=Math.max(customCounterRef.current,1+maxCustom);
     displayDraft(draft);
@@ -195,8 +194,17 @@ export default function App({session}) {
     const scope=focusId?'sentence':'section';
     const ids=focusId?[focusId]:owner.blockIds;
     if(!ids.length || owner.locked)return;
-    if(ids.length>200 || targetWords>2000){setSectionPreview(null);setLunaStatus({state:'error',message:'Resize a smaller selection. A single model request supports up to 200 sentences and 2,000 target words.'});return}
     const labels=focusId?'Sentence':owner.title;
+    let closestWords:number|null=null;
+    function reportFailure(reason:string){
+      setSectionPreview(null);
+      const closest=closestWords===null?'unavailable':closestWords+' words';
+      setLunaStatus({state:'error',message:labels+' · Target: '+targetWords+' words · Closest candidate: '+closest+' · '+reason+' Current wording kept.'});
+    }
+    if(ids.length>200 || targetWords>2000){
+      reportFailure('A single rewrite supports up to 200 sentences and 2,000 target words.');
+      return;
+    }
     const previous=computeSectionHydration(owner,working.catalog).sentencesById;
     const sentences=ids.map(id=>{
       const b=working.catalog[id],r=preservation(b),known=factOptions(b);
@@ -224,18 +232,25 @@ export default function App({session}) {
       const res=await fetch('/api/fluid-rewrite',{method:'POST',headers:{'Content-Type':'application/json','X-WordShift-Token':service.current.token},signal:controller.signal,
         body:JSON.stringify({scope,targetWords,sectionTitle:owner.title,sentences})});
       const result=await res.json();
-      if(!res.ok)throw Error(result.error?.message||'The model could not complete the rewrite.');
+      if(!res.ok){
+        const closest=result.error?.details?.closestWords;
+        if(Number.isInteger(closest)&&closest>=0)closestWords=closest;
+        throw Error(result.error?.message||'The model could not complete the rewrite.');
+      }
       const checked=sentences.reduce((n,s)=>n+(s.exact?0:s.meaning.length),0);
       if(!Array.isArray(result.sentences)||result.sentences.length!==ids.length||result.model!==service.current.model||
          result.verifiedMeanings<checked||(checked>0&&!Number.isInteger(result.verifiedMeanings))||result.targetWords!==targetWords)
         throw Error('The rewrite could not be verified.');
+      if(result.sentences.every(row=>typeof row?.text==='string'&&row.text.trim()))
+        closestWords=result.sentences.reduce((sum,row)=>sum+countWords(row.text),0);
       const nextCatalog={...working.catalog},layout={...previous};
       let actual=0;
       sentences.forEach((input,index)=>{
         const proposal=result.sentences[index],b=nextCatalog[input.id],r=preservation(b);
-        if(proposal?.id!==input.id||typeof proposal.text!=='string'||!proposal.text.trim()||
-          (r.exact&&proposal.text!==r.exact)||!r.phrases.every(q=>phraseRetained(proposal.text,q,r)))
-          throw Error('A protected wording or a sentence was missing.');
+        if(proposal?.id!==input.id||typeof proposal.text!=='string'||!proposal.text.trim())
+          throw Error('A requested sentence was missing or could not be matched to the draft.');
+        if(r.exact&&proposal.text!==r.exact)throw Error('The rewrite changed a locked sentence.');
+        if(!r.phrases.every(q=>phraseRetained(proposal.text,q,r)))throw Error('The rewrite changed protected words.');
         const text=proposal.text;
         actual+=countWords(text);
         layout[input.id]=text;
@@ -264,8 +279,8 @@ export default function App({session}) {
         (checked?' · '+checked+' protected meaning'+(checked===1?'':'s')+' checked':'')+(changed?' · Undo available':' · current wording retained')});
     }catch(err){
       if(controller.signal.aborted||pendingLuna.current!==controller)return;
-      pendingLuna.current=null;setSectionPreview(null);
-      setLunaStatus({state:'error',message:labels+' · '+(err instanceof Error?err.message:'Connection failed.')+' Current wording kept.'});
+      pendingLuna.current=null;
+      reportFailure(err instanceof Error?err.message:'Connection failed.');
     }
   },[applyDraft,remember,cancelLuna]);
   const restore=useCallback(d=>{
@@ -319,11 +334,11 @@ export default function App({session}) {
     const base=latestStateRef.current,block=base.catalog[id];
     const owner=base.sections.find(s=>s.blockIds.includes(id));
     if(!block||!owner||owner.locked)return;
-    if(isProtected(block)){showWhisper('This idea is already protected from squeeze-out.');return}
+    if(block.solid){showWhisper('This idea is already anchored.');return}
     remember(base);
     if(!applyDraft({...base,catalog:{...base.catalog,[id]:{...block,solid:true}}}))return;
     setJustSolidifiedId(id);setTimeout(()=>setJustSolidifiedId(null),850);
-    showWhisper('Anchored · '+block.label+' · wording can still change','indigo');
+    showWhisper('Anchored · '+block.label,'indigo');
   },[remember,applyDraft,showWhisper]);
   const sentenceHandleRefs=useRef<Record<string,HTMLButtonElement|null>>({});
   const openSentenceResize=(id:string)=>{
@@ -797,8 +812,7 @@ export default function App({session}) {
     plan.removed.forEach(id=>launchPopOutAnimation(id,base.catalog[id].label,'Displaced ↑'));
     if(!applyDraft(plan.draft))return;
     setInspect(null);setHoveredBlockId(null);
-    setJustSolidifiedId(plan.anchor);
-    setTimeout(()=>setJustSolidifiedId(null),850);
+    if(plan.anchor){setJustSolidifiedId(plan.anchor);setTimeout(()=>setJustSolidifiedId(null),850)}
     setCompletedGestures(g=>({...g,displaceOrTail:true}));
     showWhisper(plan.label+' · '+deltaLabel(total(plan.draft)-total(base))+moveSummary(plan),'indigo');
   }
@@ -835,6 +849,7 @@ export default function App({session}) {
   const hoveredShelfBlock =
     hoveredBlockId && shelfIds.includes(hoveredBlockId) ? catalog[hoveredBlockId] : null;
 
+  const hoveredOrigin=hoveredShelfBlock?shelfOrigin(hoveredShelfBlock,sections):null;
   const draggedBlockObj = blockDrag?.active ? catalog[blockDrag.blockId] : null;
   const originalIds=Object.keys(catalog).filter(id=>!catalog[id].unplacedNote&&!id.startsWith('custom-'));
   const current=latestStateRef.current;
@@ -1045,6 +1060,7 @@ export default function App({session}) {
               const estWords = shelfWording(blk).words;
               const isHovered = hoveredBlockId === id;
               const isBeingDragged = blockDrag?.active && blockDrag.blockId === id;
+              const origin = shelfOrigin(blk, sections);
               const originTheme = blk.lastSectionKey ? SECTION_THEMES[blk.lastSectionKey] : null;
 
               return (
@@ -1053,7 +1069,7 @@ export default function App({session}) {
                   ref={(el) => {
                     blockDomRefs.current[id] = el;
                   }}
-                  data-idea={id} {...access(id,true)}
+                  data-idea={id} data-solid={!!blk.solid} {...access(id,true)}
                   onPointerDown={(e) => startBlockPointerGesture(e, id, 'shelf', null)}
                   onMouseEnter={() => handleHoverBlock(id, true)}
                   onMouseLeave={() => handleHoverBlock(null, false)}
@@ -1066,7 +1082,8 @@ export default function App({session}) {
                   }`}
                 >
                   <span
-                    className={`w-2 h-2 rounded-full shrink-0 ${
+                    title={blk.solid?'Solid Core — immune to automatic squeeze-out':undefined}
+                    className={blk.solid?'w-2 h-2 rotate-45 bg-amber-400 shrink-0':`w-2 h-2 rounded-full shrink-0 ${
                       originTheme ? originTheme.accentDot : 'bg-slate-400'
                     }`}
                   />
@@ -1074,9 +1091,9 @@ export default function App({session}) {
                   <span className="text-[10.5px] font-semibold tabular-nums text-slate-400 bg-slate-100 px-1.5 py-0.2 rounded">
                     ~{estWords}w
                   </span>
-                  {originTheme && !blk.unplacedNote && (
+                  {origin && (
                     <span className="text-[10px] font-semibold text-amber-700 bg-amber-50 border border-amber-200 px-1.5 py-0.2 rounded">
-                      popped from {sections.find(s=>s.id===blk.squeezedFrom?.sectionId)?.title||originTheme.defaultTitle}
+                      {origin.kind==='manual'?'Moved from':origin.kind==='squeeze'?'Squeezed out of':'Displaced from'} {origin.title}
                     </span>
                   )}
                 </div>
@@ -1244,7 +1261,7 @@ export default function App({session}) {
 
                         return (
                           <div
-                          key={blkId} data-idea={blkId} {...access(blkId,false)}
+                          key={blkId} data-idea={blkId} data-solid={!!blk.solid} {...access(blkId,false)}
                             ref={(el) => {
                               blockDomRefs.current[blkId] = el;
                             }}
@@ -1258,7 +1275,7 @@ export default function App({session}) {
                             } ${
                               isDragged
                                 ? 'opacity-25 scale-95'
-                                : isProtected(blk)
+                                : blk.solid
                                 ? // SOLID CORE VISUAL TEXTURE: Heavy slate stone + bold amber rim
                                   `bg-slate-900 text-white border-2 border-amber-300 shadow-sm font-semibold ${
                                     isHovered ? 'scale-[1.03] ring-2 ring-slate-900/30' : ''
@@ -1271,16 +1288,17 @@ export default function App({session}) {
                                   }`
                             }`}
                           >
-                            {isProtected(blk) && (
+                            {blk.solid && (
                               <span
                                 className="w-2 h-2 rotate-45 bg-amber-300 shrink-0 inline-block"
                                 title="Solid Core — immune to automatic squeeze-out"
                               />
                             )}
+                            {!blk.solid&&hasRequirements(blk)&&<span title="Wording protection" aria-label="Wording protection">§</span>}
                             <span className="truncate">{blk.label}</span>
                             <span
                               className={`text-[10px] tabular-nums shrink-0 ${
-                                isProtected(blk) ? 'text-amber-200 font-bold' : 'text-slate-500'
+                                blk.solid ? 'text-amber-200 font-bold' : 'text-slate-500'
                               }`}
                             >
                               {sentenceWords}w
@@ -1373,7 +1391,7 @@ export default function App({session}) {
                  ref={el=>{if(el)detailRefs.current[sec.id]=el;else delete detailRefs.current[sec.id]}}>
                 {blockDrag?.active&&<span data-detail-gap="" title={'Insert before '+sec.title}>＋</span>}
                 <strong>{sections.findIndex(s=>s.id===sec.id)+1}. {sec.title} · {target??sec.hydration.actualWords}w{target!==null?' target':''} · {densityLabel(target??sec.hydration.actualWords,bounds.sourceWords)}</strong>
-                {sec.blockIds.map(id=><button key={id} data-slim-idea={id} data-protected={isProtected(catalog[id])}
+                {sec.blockIds.map(id=><button key={id} data-slim-idea={id} data-protected={!!catalog[id].solid}
                   {...access(id,false)} onPointerDown={e=>startBlockPointerGesture(e,id,'bar',sec.id)}
                   onMouseEnter={()=>handleHoverBlock(id,false)} onMouseLeave={()=>handleHoverBlock(null,false)}>
                   {catalog[id].label} · {countWords(sec.hydration.sentencesById[id])}w</button>)}
@@ -1411,7 +1429,7 @@ export default function App({session}) {
                 {owner&&<div style={{marginBottom:8}}><button type="button" style={{marginRight:6}} onClick={()=>{openSentenceResize(id);requestAnimationFrame(()=>sentenceHandleRefs.current[id]?.scrollIntoView({block:'center',behavior:'instant'}))}}>↔ Resize sentence</button><button type="button" disabled={!!preservation(b).exact} title={preservation(b).exact?'Unlock the whole sentence to add a wording':'Extend the available range with your own detail'} onClick={()=>setExpandBlock(id)}>＋ Add a longer wording</button></div>}
 
                 <div className="flex flex-wrap gap-2 items-center">
-                  {owner&&!hasRequirements(b)&&<button onClick={()=>{remember(current);applyDraft({...current,catalog:{...catalog,[id]:{...b,solid:!b.solid}}});showWhisper(b.solid?'Soft again':'Idea protected · wording can still shorten');setInspect(null)}}>{b.solid?'Unpin idea':'Protect idea'}</button>}
+                  {(owner||b.solid)&&<button disabled={!!owner?.locked} onClick={()=>{remember(current);applyDraft({...current,catalog:{...catalog,[id]:{...b,solid:!b.solid}}});showWhisper(b.solid?'Anchor removed':'Idea anchored in section');setInspect(null)}}>{b.solid?'Unpin idea':'Protect idea'}</button>}
                   <select aria-label="Move idea" disabled={!!owner?.locked} value="" onChange={e=>{
                     const v=e.target.value;
                     if(v.startsWith('before:')) go({type:'gap',beforeId:v.slice(7)});
@@ -1460,7 +1478,7 @@ export default function App({session}) {
 
               // Check if user is hovering a Shelf block that popped out from THIS section!
               const showSectionGhostHere =
-                hoveredShelfBlock && hoveredShelfBlock.lastSectionKey === sec.themeKey;
+                hoveredOrigin?.sectionId === sec.id;
 
               return (
                 <div
@@ -1527,7 +1545,7 @@ export default function App({session}) {
                           onLostPointerCapture={e=>endSentenceGesture(true,e.pointerId)}
                           onClick={e=>{if(e.detail===0||!suppressSentenceClick.current)openSentenceResize(blkId)}}/>
                         {anchorPreview?.id===blkId&&<span role="status" className="inline-block rounded bg-slate-900 px-2 py-0.5 font-sans text-xs text-white">
-                          {isProtected(blk)?'Already anchored':anchorPreview.ready?'↑ Release to anchor':'↑ Pull farther to anchor'}
+                          {blk.solid?'Already anchored':anchorPreview.ready?'↑ Release to anchor':'↑ Pull farther to anchor'}
                         </span>}<SentenceProtections block={blk} onRelease={next=>{
                             remember(current);applyDraft(sentencePatch(current,sec,blkId,{...blk,protection:next},sentence));openSentenceResize(blkId);
                           }}/>{' '}</span>
@@ -1550,10 +1568,7 @@ export default function App({session}) {
 
             {/* Translucent Ghost Callout for Unplaced Notes (or popped blocks whose old section dissolved) */}
             {hoveredShelfBlock &&
-              (!hoveredShelfBlock.lastSectionKey ||
-                !hydratedSections.some(
-                  (s) => s.themeKey === hoveredShelfBlock.lastSectionKey
-                )) && (
+              !hydratedSections.some(s=>s.id===hoveredOrigin?.sectionId) && (
                 <div className="pl-3.5 border-l-3 border-dashed border-slate-400 py-1">
                   <div className="text-[11px] font-bold uppercase tracking-wide text-slate-500 mb-0.5 font-sans">
                     Ghost Preview · Currently Sitting on Scratchpad Shelf
@@ -1580,9 +1595,9 @@ export default function App({session}) {
             top: blockDrag.curY,
             transform: 'translate(-50%, -65%)'
           }}
-          className="fixed z-50 pointer-events-none px-3 py-1.5 rounded-xl bg-slate-900 text-white border-2 border-amber-300 shadow-xl text-xs font-semibold flex items-center gap-2 whitespace-nowrap"
+          className={`fixed z-50 pointer-events-none px-3 py-1.5 rounded-xl shadow-xl text-xs font-semibold flex items-center gap-2 whitespace-nowrap ${draggedBlockObj.solid?'bg-slate-900 text-white border-2 border-amber-300':'bg-white text-slate-800 border border-dashed border-slate-400'}`}
         >
-          <span className="w-2 h-2 rotate-45 bg-amber-300 inline-block" />
+          {draggedBlockObj.solid&&<span className="w-2 h-2 rotate-45 bg-amber-300 inline-block" />}
           <span>{draggedBlockObj.label}</span>
           {blockDrag.originZone === 'manuscript' &&
             blockDrag.startY - blockDrag.curY >= 24 &&

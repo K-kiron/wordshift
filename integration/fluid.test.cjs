@@ -6,6 +6,7 @@ const http = require('node:http');
 const { once } = require('node:events');
 const { chromium } = require('playwright');
 const { createServer } = require('../server.cjs');
+const { count } = require('../web/document.js');
 
 const model = 'wordshift-integration';
 const phrase = 'Campus libraries often list study rooms';
@@ -19,6 +20,17 @@ async function listen(t, server) {
   await once(server, 'listening');
   t.after(() => { server.closeAllConnections(); server.close(); });
   return 'http://127.0.0.1:' + server.address().port;
+}
+
+async function connectProvider(appUrl, providerUrl) {
+  const session = await fetch(appUrl + '/api/session').then(res => res.json());
+  const connection = await fetch(appUrl + '/api/connection', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json', 'X-WordShift-Token': session.csrfToken },
+    body: JSON.stringify({ baseUrl: providerUrl + '/v1', model, apiKey: '' })
+  });
+  assert.equal(connection.status, 200);
+  return session;
 }
 
 async function openPage(t, appUrl) {
@@ -62,6 +74,18 @@ async function startSectionDrag(page, sectionId = 'sec-1', title = 'Background')
   return target => page.mouse.move(x + (target - words) * sectionBox.width / words, y, { steps: 12 });
 }
 
+async function dragBlock(page, block, destination) {
+  await block.scrollIntoViewIfNeeded();
+  const from = await block.boundingBox();
+  const x = from.x + from.width / 2, y = from.y + from.height / 2;
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x + 8, y + 4, { steps: 3 });
+  const to = await destination.boundingBox();
+  await page.mouse.move(to.x + to.width / 2, to.y + to.height / 2, { steps: 12 });
+  await page.mouse.up();
+}
+
 test('one-click meaning protection survives squeeze preview, model rewrite, undo and workspace round trip', async t => {
   const upstreamCalls = [];
   let release;
@@ -90,14 +114,7 @@ test('one-click meaning protection survives squeeze preview, model rewrite, undo
   });
   const providerUrl = await listen(t, upstream);
   const appUrl = await listen(t, createServer());
-  const session = await fetch(appUrl + '/api/session').then(res => res.json());
-  const connection = await fetch(appUrl + '/api/connection', {
-    method: 'PUT',
-    headers: { 'Content-Type': 'application/json', 'X-WordShift-Token': session.csrfToken },
-    body: JSON.stringify({ baseUrl: providerUrl + '/v1', model, apiKey: '' })
-  });
-  assert.equal(connection.status, 200);
-
+  const session = await connectProvider(appUrl, providerUrl);
   const page = await openPage(t, appUrl);
   await page.getByText(model + ' · ready', { exact: true }).waitFor();
   const requests = [];
@@ -108,6 +125,8 @@ test('one-click meaning protection survives squeeze preview, model rewrite, undo
   await menu.getByRole('button', { name: 'Keep meaning', exact: true }).click();
   await menu.waitFor({ state: 'hidden' });
   await page.locator('[data-protections-for="context"]').waitFor();
+  assert.equal(await page.locator('[data-idea="context"] [title^="Solid Core"]').count(), 0);
+  await page.locator('[data-idea="context"] [aria-label="Wording protection"]').waitFor();
   const protectedDraft = await draft(page);
 
   let move = await startSectionDrag(page);
@@ -200,10 +219,136 @@ test('offline squeeze can be cancelled, committed and reversed from the compact 
   await move(18);
   await page.mouse.up();
   assert.equal(await shelf(page).locator('[data-idea]').count(), 2);
+  const squeezed = shelf(page).locator('[data-idea="context"]');
+  assert.match(await squeezed.innerText(), /squeezed out of Background/i);
+  await page.reload();
+  assert.match(await squeezed.innerText(), /squeezed out of Background/i);
   const grip = page.getByRole('slider', { name: /^Background (detail )?length$/ }).first();
   await grip.press('ArrowRight');
   await sentence(page, 'context').waitFor();
   assert.equal(await shelf(page).locator('[data-idea]').count(), 1);
+});
+
+test('moving cards keeps pin state and records the last actual section on the shelf', async t => {
+  const page = await openPage(t, await listen(t, createServer()));
+  await page.getByText('Examples', { exact: true }).click();
+  page.once('dialog', prompt => prompt.accept());
+  await page.getByRole('button', { name: /MRI grant/ }).click();
+  const validation = page.locator('[data-segment="sec-3"]');
+  const method = page.locator('[data-segment="sec-2"]');
+  const card = '[data-idea="unit-9"]'; // The grant's open-source toolkit starts on the shelf.
+  const onShelf = shelf(page).locator(card);
+  const inValidation = validation.locator(card);
+  const inMethod = method.locator(card);
+  const pin = '[title^="Solid Core"]';
+  const visibleCard = page.getByRole('button', { name: 'Inspect Open-source toolkit for 12 rural hospitals', exact: true });
+
+  await dragBlock(page, onShelf, validation);
+  await inValidation.waitFor();
+  assert.equal(await inValidation.locator(pin).count(), 0);
+  const before = await draft(page);
+  await dragBlock(page, inValidation, validation);
+  assert.deepEqual(await draft(page), before);
+  await dragBlock(page, inValidation, shelf(page));
+  assert.match(await onShelf.innerText(), /moved from Validation/i);
+  await page.reload();
+  assert.match(await onShelf.innerText(), /moved from Validation/i);
+
+  await dragBlock(page, onShelf, validation);
+  await shelf(page).getByText('Displaced from Validation', { exact: true }).first().waitFor();
+  await visibleCard.click();
+  await page.getByRole('button', { name: 'Protect idea' }).click();
+  await inValidation.locator(pin).waitFor({ state: 'attached' });
+  await dragBlock(page, visibleCard, method);
+  await inMethod.locator(pin).waitFor({ state: 'attached' });
+  await dragBlock(page, visibleCard, shelf(page));
+  assert.match(await onShelf.innerText(), /moved from Graph Method/i);
+  assert.equal((await draft(page)).units.find(unit => unit.id === 'unit-9').solid, true);
+  await page.reload();
+  assert.match(await onShelf.innerText(), /moved from Graph Method/i);
+  await dragBlock(page, onShelf, method);
+  await inMethod.locator(pin).waitFor({ state: 'attached' });
+});
+
+test('unprotected rewrites explain rejections and apply the closest verified improvement with undo', async t => {
+  let generation = 0;
+  let mode = 'longer';
+  const counts = [];
+  const closer = [
+    { id: 'context', text: 'Libraries list study rooms by name, although students may prefer one near their next class on campus.' },
+    { id: 'screen', text: 'Mobile readers compare room names, floors, and seat counts while remembering which options they have already checked.' }
+  ];
+  const upstream = http.createServer(async (req, res) => {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const body = JSON.parse(Buffer.concat(chunks));
+    const input = JSON.parse(body.messages.find(m => m.role === 'user').content);
+    let result;
+    if (input.checks) {
+      result = { checks: [], wordings: input.wordings.map(s => ({ id: s.id, valid: true, issue: '' })) };
+    } else if (mode === 'closer') {
+      result = {
+        sentences: [{ id: 'context', text: closer[0].text.replace('Libraries list', 'Campus libraries often list') }, closer[1]],
+        alternatives: [{ sentences: closer }]
+      };
+    } else if (mode === 'missing') {
+      result = { sentences: [] };
+    } else {
+      // Each new attempt expands farther, although the user asked to compress.
+      generation++;
+      const sentences = input.editable.map(s => ({ id: s.id, text: Array(generation + 1).fill(s.text).join(' ') }));
+      counts.push(sentences.reduce((sum, s) => sum + count(s.text), 0));
+      result = { sentences };
+    }
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify(result) } }] }));
+  });
+  const providerUrl = await listen(t, upstream);
+  const base = await listen(t, createServer());
+  await connectProvider(base, providerUrl);
+  const page = await openPage(t, base);
+  await page.getByText(model + ' · ready', { exact: true }).waitFor();
+  const original = await draft(page);
+  const wording = await page.locator('[data-sentence]').allTextContents();
+  async function compress() {
+    const requested = page.waitForRequest(req => new URL(req.url()).pathname === '/api/fluid-rewrite');
+    const finished = page.waitForResponse(res => new URL(res.url()).pathname === '/api/fluid-rewrite');
+    const move = await startSectionDrag(page);
+    await move(28);
+    await page.mouse.up();
+    const body = (await requested).postDataJSON();
+    assert(body.sentences.every(s => !s.exact && !s.phrases.length && !s.meaning.length));
+    await finished;
+    return body.targetWords;
+  }
+  async function rejectedRewrite() {
+    const target = await compress();
+    const status = page.locator('[data-luna-status="error"]');
+    await status.waitFor();
+    assert.deepEqual(await draft(page), original);
+    assert.deepEqual(await page.locator('[data-sentence]').allTextContents(), wording);
+    const message = await status.innerText();
+    assert.match(message, new RegExp('target: ' + target + ' words', 'i'));
+    return message;
+  }
+  let message = await rejectedRewrite();
+  assert(counts.length > 1 && counts[0] < counts.at(-1));
+  assert.match(message, new RegExp('closest candidate: ' + Math.min(...counts) + ' words', 'i'));
+  assert.match(message, /direction|shorten|compress|longer/i);
+  assert.doesNotMatch(message, /keeping the sentence protections/i);
+  mode = 'missing';
+  message = await rejectedRewrite();
+  assert.match(message, /closest candidate: unavailable/i);
+  assert.match(message, /missing|set of.*sentences|incomplete|number of sentences/i);
+  mode = 'closer';
+  const target = await compress();
+  const delta = closer.reduce((sum, s) => sum + count(s.text), 0) - target;
+  assert(delta > 5); // Outside both the normal tolerance and the former five-word fallback.
+  const done = page.locator('[data-luna-status="done"]');
+  assert.match(await done.innerText(), new RegExp('closest verified wording, ' + delta + 'w above target', 'i'));
+  for (const row of closer) assert.equal(await sentence(page, row.id).textContent(), row.text);
+  await page.getByRole('button', { name: /Undo/ }).click();
+  assert.deepEqual(await page.locator('[data-sentence]').allTextContents(), wording);
 });
 
 test('changing the ruler and inserting a shelf idea between sections preserve the manuscript', async t => {

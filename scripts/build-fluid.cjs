@@ -12,13 +12,13 @@ async function build() {
   await fs.mkdir(out, { recursive: true });
   const theme = await fs.readFile(require.resolve('tailwindcss/theme.css'), 'utf8');
   const preflight = await fs.readFile(require.resolve('tailwindcss/preflight.css'), 'utf8');
-  const styles = await fs.readFile(path.join(sourceDir, 'manuscript.css'), 'utf8');
+  const styles = await Promise.all(['manuscript.css', 'form-import.css'].map(name => fs.readFile(path.join(sourceDir, name), 'utf8')));
   const compiler = await tailwind.compile('@layer theme, base, utilities; @layer theme {' + theme +
     '} @layer base {' + preflight + '} @tailwind utilities;');
   const files = (await fs.readdir(sourceDir)).filter(file => /\.tsx?$/.test(file));
   const inputs = await Promise.all(files.map(file => fs.readFile(path.join(sourceDir, file), 'utf8')));
   const utilities = compiler.build([...new Set(inputs.join(' ').split(/[\s"'<> `{}]+/))]);
-  await fs.writeFile(path.join(out, 'fluid.css'), utilities + '\n' + styles);
+  await fs.writeFile(path.join(out, 'fluid.css'), [utilities, ...styles].join('\n'));
   await esbuild.build({ entryPoints: [path.join(sourceDir, 'entry.tsx')], bundle: true,
     minify: true, legalComments: 'eof', jsx: 'automatic', outfile: path.join(out, 'fluid.js'),
     define: { 'process.env.NODE_ENV': '"production"' } });

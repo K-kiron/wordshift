@@ -1,6 +1,6 @@
 # WordShift
 
-WordShift is a local manuscript editor for deciding which ideas earn space under a word limit. The primary workspace opens with a four-section, 170-word fictional abstract on finding study rooms. A saved document takes precedence.
+WordShift is a local manuscript editor for deciding which ideas earn space under a word limit. On your first visit, paste a form response or import a UTF-8 text file and enter the form’s word limit. You can also load a 170-word sample. Later visits resume your saved manuscript.
 
 ## Run locally
 
@@ -16,6 +16,8 @@ Open [WordShift](http://127.0.0.1:8787/). Startup builds the editor locally. The
 Click the model name or **Connect a model** to open settings over the manuscript. Enter the compatible API root (for example `https://api.openai.com/v1`), the provider’s model ID (for example `gpt-6-luna`), and the API key. A local HTTP provider may accept a blank key. **Test connection** checks the entered settings. **Save connection** applies them to the running server. The dialog closes after saving. Credentials stay in server memory. Rewrites use the provider’s chat completions endpoint and may incur charges.
 
 ## Edit in the manuscript
+
+- **Import a form response.** Open `/import` to start another response. Separate untitled paragraphs with blank lines. WordShift keeps supplied headings and asks the connected model to name the remaining sections when you open the editor. Supplied wording and section order carry into the bar. If the model is unavailable, you can still import with numbered paragraph labels.
 
 - **Protect a passage.** Select text in the manuscript and click **Keep meaning** to protect the selection in one action. **Specify a different meaning…** lets you pick a fact or describe one explicitly. **Keep exact words** preserves the selected wording. **Lock sentence** keeps the entire sentence verbatim. Selection can span sentences. The labels next to a sentence show its active rules and let you release them individually.
 - **Resize a sentence.** Drag its ↔ handle horizontally or use the length control. While dragging, the manuscript previews the nearest permitted saved wording. Open **Compare saved wordings** to see eligible versions or use the shortest saved wording. Pull the same handle upward to anchor the idea in its section. With a connected model, releasing the handle requests a rewrite for that sentence. The other sentences keep their wording. Independent model review checks protected meaning. Local checks enforce exact words and sentence locks. Rewrites within the target range are applied automatically. When a verified alternative falls outside it, you can compare it with the current wording and choose whether to use it. If no usable rewrite is available, the status shows your target, the closest measurable candidate, and the reason.

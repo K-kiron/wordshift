@@ -226,7 +226,8 @@ test('expansion can restore an identified source wording but cannot turn a requi
 test('compression reviews every changed row against current wording and can correct a strengthened unprotected claim', async () => {
   const historical = 'The new intake system supports encrypted priority and routine requests.';
   const rows = [
-    {id:'intake', source:historical, text:'The system supports priority and routine requests.'},
+    {id:'intake', source:historical, text:'The system supports priority and routine requests.',
+      meaning:['The system handles requests.'], phrases:[{text:'system',count:1}]},
     {id:'staff', text:'Rural hospitals lack on-site imaging specialists.'},
     {id:'timing', text:'Timing varied.'}
   ];
@@ -237,7 +238,8 @@ test('compression reviews every changed row against current wording and can corr
       assert.deepEqual(data.wordings.map(w => w.id), reviewed === 1 ? ['intake','staff'] : ['staff']);
       if (reviewed === 1) assert.equal(data.wordings[0].source, rows[0].text);
       else assert.equal(data.wordings[0].candidate, 'Rural hospitals lack on-site specialists.');
-      return {checks:[], wordings:data.wordings.map(w => ({id:w.id, valid:w.candidate !== 'Hospitals lack specialists.',
+      assert.equal(data.checks.length, reviewed === 1 ? 1 : 0);
+      return {checks:data.checks.map(c => ({index:c.index, entailed:true})), wordings:data.wordings.map(w => ({id:w.id, valid:w.candidate !== 'Hospitals lack specialists.',
         issue:'Lacking on-site staff does not rule out remote specialists.', correction:'Rural hospitals lack on-site specialists.'}))};
     }
     generated++;
@@ -247,8 +249,33 @@ test('compression reviews every changed row against current wording and can corr
   });
   assert.equal(reviewed,2);
   assert.equal(generated,1);
+  assert.equal(output.verifiedMeanings,1);
   assert.ok(output.sentences[1].text.includes('on-site'));
   assert.equal(output.approximate,false);
+});
+
+test('an approved sentence cannot satisfy another sentence’s unverified meaning during repair', async () => {
+  const rows = [
+    {id:'rooms', text:'The map shows the study rooms.', meaning:['The map shows rooms.']},
+    {id:'status', text:'These rooms might be free on Sundays.', meaning:['Availability on Sundays is uncertain.']}
+  ];
+  const input = {scope:'section', targetWords:9, sentences:rows};
+  const first = [{id:'rooms',text:'The map shows rooms.'}, {id:'status',text:'Rooms might free on Sundays.'}];
+  let rejectedRepair = false;
+  await assert.rejects(propose(input, (_, data) => {
+    if (!data.wordings) return {sentences:first};
+    const corrected = data.wordings.some(row=>row.candidate==='Rooms are free on Sundays.');
+    if (corrected) {
+      assert.deepEqual(data.checks.map(c=>c.id),['status']);
+      rejectedRepair = true;
+    }
+    return {
+      checks:data.checks.map(c=>({index:c.index, entailed:!corrected})),
+      wordings:data.wordings.map(row=>({id:row.id, valid:row.id==='rooms'||corrected,
+        issue:'Missing verb.', correction:'Rooms are free on Sundays.'}))
+    };
+  }), {code:'fluid_wording_mismatch'});
+  assert.equal(rejectedRepair,true);
 });
 
 test('measured alternatives and approximate results move in the requested direction, with an explicit outcome and a quality check', async () => {

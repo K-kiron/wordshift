@@ -126,9 +126,13 @@
     clearPassage();
     if(request){request.controller.abort();request=null;status(message||'Request cancelled because the document changed.');}
   }
+  let savedProject = null;
   function save() {
     if(recovery!==null){$('save-status').textContent='Recovery copy pending · not saved';return;}
-    try { localStorage.setItem(STORAGE,D.serialize(state));$('save-status').textContent='Saved on this device'; }
+    try {
+      if(localStorage.getItem(STORAGE)!==savedProject){$('save-status').textContent='Newer draft in another tab';notify('Reload to use the latest manuscript. Export this tab to keep your edits.',true);return;}
+      const value=D.serialize(state);localStorage.setItem(STORAGE,value);savedProject=value;$('save-status').textContent='Saved on this device';
+    }
     catch { $('save-status').textContent='Not saved';$('storage-message').textContent='Browser storage is unavailable or full. Export a project file to keep this workspace.';$('storage-notice').hidden=false; }
   }
   function change(fn,{record=true,paint=true}={}) {
@@ -628,11 +632,20 @@
   $('notice-dismiss').onclick=()=>$('notice').hidden=true;
   $('recovery').onclick=()=>download(recovery,'wordshift-recovery.json','application/json');
   try {
-    const saved = localStorage.getItem(STORAGE);
+    const saved = savedProject = localStorage.getItem(STORAGE);
     state = saved === null ? WordShiftManuscriptDemo.create(D) : D.validate(JSON.parse(saved));
   }
   catch {try{recovery=localStorage.getItem(STORAGE);}catch{}$('storage-message').textContent='The saved workspace could not be opened. Download its recovery copy before starting again.';$('storage-notice').hidden=false;$('recovery').hidden=!recovery;}
   try{$('auto-rewrite').checked=JSON.parse(localStorage.getItem(PREFS)||'{}').autoRewrite===true;}catch{}
   render();
-  api('session').then(data=>{csrfToken=data.csrfToken;connection=data.connection;renderActions();status(connection.configured?'Model configured. Ready to revise your writing.':'Connect a model when you are ready. Your writing stays local until you request model suggestions or a rewrite.');}).catch(()=>{notify('The local service is unavailable. Start this workspace with npm start; opening the HTML file directly cannot connect a model.',true);status('Local service unavailable.');});
+  function openLinkedTool() {
+    const hash=globalThis.location?.hash;
+    const button={'#import':'import-open','#export':'export-open','#connection':'connection-open'}[hash];
+    if(button)$(button).click();
+    if(hash==='#review'){$('review-drawer').open=true;$('review-drawer').scrollIntoView({block:'start'});}
+    if(hash==='#exchange'){$('content-drawer').open=true;$('content-drawer').scrollIntoView({block:'start'});}
+  }
+  if(globalThis.location?.hash!=='#connection')openLinkedTool();
+  addEventListener('hashchange',openLinkedTool);
+  api('session').then(data=>{csrfToken=data.csrfToken;connection=data.connection;renderActions();if(globalThis.location?.hash==='#connection')openLinkedTool();status(connection.configured?'Model configured. Ready to revise your writing.':'Connect a model when you are ready. Your writing stays local until you request model suggestions or a rewrite.');}).catch(()=>{notify('The local service is unavailable. Start this workspace with npm start; opening the HTML file directly cannot connect a model.',true);status('Local service unavailable.');});
 })();

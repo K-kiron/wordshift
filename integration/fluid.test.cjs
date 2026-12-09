@@ -64,15 +64,21 @@ async function selectWords(page, id, words) {
 }
 
 async function startSectionDrag(page, sectionId = 'sec-1', title = 'Background') {
-  const grip = page.getByRole('slider', { name: title + ' length', exact: true });
-  await grip.scrollIntoViewIfNeeded();
-  const gripBox = await grip.boundingBox();
-  const sectionBox = await page.locator('[data-segment="' + sectionId + '"]').boundingBox();
+  const grip = page.locator('[data-segment="' + sectionId + '"]').getByRole('slider', { name: title + ' length', exact: true });
+  // Undo can animate a segment's width. Wait for a hittable grip and measure against the word ruler.
+  await grip.hover();
+  const gripBox = await grip.boundingBox(), trackBox = await page.locator('[data-track]').boundingBox();
+  const scale = Number(await page.locator('[data-budget-scale]').getAttribute('data-budget-scale'));
   const words = Number(await grip.getAttribute('aria-valuenow'));
+  const min = Number(await grip.getAttribute('aria-valuemin')), max = Number(await grip.getAttribute('aria-valuemax'));
   const x = gripBox.x + gripBox.width / 2, y = gripBox.y + gripBox.height / 2;
   await page.mouse.move(x, y);
   await page.mouse.down();
-  return target => page.mouse.move(x + (target - words) * sectionBox.width / words, y, { steps: 12 });
+  return async target => {
+    await page.mouse.move(x + (target - words) * trackBox.width / scale, y, { steps: 12 });
+    const bounded = Math.max(min, Math.min(max, target));
+    await page.locator('.readout').getByText(title + ' · ' + words + ' → ' + bounded + ' words', { exact: true }).waitFor();
+  };
 }
 
 test('one-click meaning protection survives squeeze preview, model rewrite, undo and workspace round trip', async t => {

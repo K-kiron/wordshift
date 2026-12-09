@@ -2,25 +2,31 @@ import React, { useState, useRef, useEffect, useMemo, useCallback } from 'react'
 import {
   GripVertical,
   ArrowUp,
-  Check,
-  ChevronUp,
-  ChevronDown,
-  RotateCcw,
-  Sparkles,
   Layers
 } from 'lucide-react';
-import { DEFAULT_WORD_LIMIT, SCALE_MAX_BASE, SECTION_THEMES, ContentBlock, createInitialCatalog, createInitialSections, INITIAL_SHELF_IDS, buildCustomBlock, countWords, studySources, factOptions, allowedWordings, preservation, hasRequirements, phraseRetained, isProtected, Wording, shelfWording, computeSectionHydration, pickNextSectionSpec, cues, total, soft, deltaLabel, omitted, restorableIdeas, squeeze, densityLabel, dropPlan, sentencePatch, lengthChoices, liveSentenceBounds, liveSectionBounds, nearestWording } from './model';
-import { WordingEditor, BudgetFlag, BudgetEditor, PreservationEditor, HighlightedWording, SentenceProtections, ManuscriptSelection } from './editors';
+import { DEFAULT_WORD_LIMIT, SCALE_MAX_BASE, SECTION_THEMES, ContentBlock, createInitialCatalog, createInitialSections, INITIAL_SHELF_IDS, buildCustomBlock, countWords, factOptions, allowedWordings, preservation, hasRequirements, phraseRetained, shelfOrigin, shelfWording, computeSectionHydration, total, deltaLabel, omitted, restorableIdeas, squeeze, densityLabel, dropPlan, sentencePatch, lengthChoices, liveSentenceBounds, liveSectionBounds, nearestWording } from './model';
+import { WordingEditor, BudgetFlag, BudgetEditor, HighlightedWording, SentenceProtections, ManuscriptSelection } from './editors';
 
 import { DocumentTools } from './document-tools';
+import { ManuscriptToolbar } from './manuscript-toolbar';
+import { SentenceLengthHint, RewriteFeedback, type RewriteStatus } from './rewrite-feedback';
 import { ReviewChanges } from './review-tools';
 import { SentenceWordings } from './sentence-length';
+import { SectionHeading, type SectionDrag } from './section-heading';
+import { BarResizeGuides, type BarComparison, placeComparisons } from './bar-resize-feedback';
+import { CardMoveMenu } from './card-move-menu';
 
 export function openManuscript() {
   const catalog=createInitialCatalog();
   for(const b of Object.values(catalog)){b.originSectionKey=b.lastSectionKey;b.nativeChecked=true}
   const draft={catalog,sections:createInitialSections(),shelfIds:[...INITIAL_SHELF_IDS],wordLimit:DEFAULT_WORD_LIMIT};
   return (window as any).WordShiftFluidDocument.open(localStorage,draft,computeSectionHydration,factOptions);
+}
+
+// Changes elsewhere in the manuscript do not invalidate a section's wording or protections.
+function sameDraftSection(left,right,id:string){
+  const section=left.sections.find(s=>s.id===id);
+  return !!section && right.sections.includes(section) && section.blockIds.every(key=>left.catalog[key]===right.catalog[key]);
 }
 
 export default function App({session}) {
@@ -33,9 +39,7 @@ export default function App({session}) {
   const [budgetOpen,setBudgetOpen]=useState(false);
   const [tool,setTool]=useState<'import'|'export'|'connection'|'review'|null>(null);
 
-  const documentMenu=useRef<HTMLDetailsElement>(null);
   function openTool(next:NonNullable<typeof tool>){
-    if(documentMenu.current)documentMenu.current.open=false;
     setInspect(null);setTool(next);
   }
   const [limitPreview,setLimitPreview]=useState<{value:number,domain:number}|null>(null);
@@ -50,11 +54,10 @@ export default function App({session}) {
   // Ghost input state on the Top Shelf (Enter key drops new pebble onto desk)
   const [ghostInput, setGhostInput] = useState('');
   const customCounterRef=useRef(1+Math.max(0,...Object.keys(session.initial.catalog).map(id=>Number(/^custom-(\d+)$/.exec(id)?.[1])||0)));
-  const [initialSectionIndex]=useState(()=>Math.max(0,...session.project().sections.map(s=>Number(/^section-(\d+)$/.exec(s.id)?.[1])||0)));
-  const secIdCounterRef=useRef(1+initialSectionIndex);
+  const [nextSection]=useState(()=>(window as any).WordShiftDocument.nextSectionNumber(session.project()));
+  const secIdCounterRef=useRef(nextSection);
 
   // Micro-coach banner state (tracks completed spatial gestures!)
-  const [coachCollapsed, setCoachCollapsed] = useState(false);
   const [completedGestures, setCompletedGestures] = useState({
     squeeze: false,
     displaceOrTail: false,
@@ -86,7 +89,28 @@ export default function App({session}) {
 
   // DOM Refs for exact hit-testing and trajectory animations
   const barTrackRef = useRef(null);
-  const detailRefs = useRef<Record<string,HTMLDivElement|null>>({});
+  const [detailId,setDetailId]=useState<string|null>(null);
+  const detailPanel=useRef<HTMLDivElement|null>(null);
+  const detailOpener=useRef<HTMLElement|null>(null);
+  const openSectionDetail=(id:string,opener:HTMLElement)=>{
+    detailOpener.current=opener;
+    setInspect(null);
+    setDetailId(id);
+  };
+  function closeSectionDetail(){
+    setDetailId(null);
+    if(detailOpener.current?.isConnected)detailOpener.current.focus({preventScroll:true});
+  }
+  useEffect(()=>{
+    if(!detailId)return;
+    detailPanel.current?.focus({preventScroll:true});
+    const outside=(e:PointerEvent)=>{
+      // Leave the destination open when a card drag starts elsewhere.
+      if(!detailPanel.current?.contains(e.target as Node)&&!(e.target as Element).closest('[data-section-inspect],[data-idea],[data-slim-idea]'))setDetailId(null);
+    };
+    document.addEventListener('pointerdown',outside);
+    return ()=>document.removeEventListener('pointerdown',outside);
+  },[detailId]);
   const [axisWidth,setAxisWidth]=useState(1000);
   useEffect(()=>{
     const el=barTrackRef.current;
@@ -97,7 +121,7 @@ export default function App({session}) {
   const shelfZoneRef = useRef(null);
   const dropTailRef = useRef(null);
   const gapRefs = useRef<Record<string,HTMLSpanElement|null>>({});
-  const [orderOpen,setOrderOpen]=useState(false);
+  const [sectionDrag,setSectionDrag]=useState<SectionDrag|null>(null);
   const sectionDomRefs = useRef({});
   const blockDomRefs = useRef({});
   const shelfSlotLandingRef = useRef(null);
@@ -105,7 +129,7 @@ export default function App({session}) {
 
   // Sync latest state into a ref so 60fps window pointer listeners never read stale closures
   const latestStateRef = useRef({ catalog, sections, shelfIds,wordLimit });
-  latestStateRef.current = { catalog, sections, shelfIds,wordLimit };
+
 
   const showWhisper = useCallback((text, tone = 'slate') => {
     if (whisperTimerRef.current) clearTimeout(whisperTimerRef.current);
@@ -117,14 +141,22 @@ export default function App({session}) {
 
   const [sectionPreview,setSectionPreview]=useState<ReturnType<typeof squeeze>|null>(null);
   const [history,setHistory]=useState([]);
-  const [inspect,setInspect]=useState(null);
+  const [inspect,setInspect]=useState<{id:string,opener:HTMLElement}|null>(null);
+  const [locatedId,setLocatedId]=useState<string|null>(null);
+  const sentenceRefs=useRef<Record<string,HTMLSpanElement|null>>({});
+  const suppressCardClick=useRef<string|null>(null);
   const [guideSec,setGuideSec]=useState(null);
   const activeBase=useRef(null);
-  const pendingLuna=useRef<AbortController|null>(null);
+  const [rewriteStatuses,setRewriteStatuses]=useState<RewriteStatus[]>([]);
+  const pendingLuna=useRef(new Map<string,{controller:AbortController,base:typeof latestStateRef.current,editId:number,retained:boolean}>());
+  const editSequence=useRef(0);
   const [livePreview,setLivePreview]=useState<{id:string,targetWords:number,scope:'sentence'|'section',wording?:string}|null>(null);
-  const [lunaStatus,setLunaStatus]=useState<{state:'idle'|'working'|'done'|'error',message:string}>({state:'idle',message:''});
-  type RewriteLine={id:string,label:string,before:string,after:string,meanings:string[],phrases:string[],locked:boolean,restored:boolean};
-  const [lastRewrite,setLastRewrite]=useState<RewriteLine[]>([]);
+  const showRewrite=useCallback((status:RewriteStatus)=>{
+    setRewriteStatuses(rows=>[...rows.filter(row=>row.sectionId!==status.sectionId),status]);
+  },[]);
+  const dismissRewrite=useCallback((id:string)=>{
+    setRewriteStatuses(rows=>rows.filter(row=>row.sectionId!==id||row.state==='working'));
+  },[]);
   const service=useRef({token:'',model:''});
   const [connection,setConnection]=useState('Checking model…');
   const updateConnection=useCallback((settings,token:string)=>{
@@ -140,14 +172,18 @@ export default function App({session}) {
         updateConnection(data.connection,data.csrfToken);
       }
     }).catch(()=>{if(!probe.signal.aborted)setConnection('Model connection unavailable')});
-    return ()=>{probe.abort();pendingLuna.current?.abort()};
+    const jobs=pendingLuna.current;
+    return ()=>{probe.abort();for(const job of jobs.values())job.controller.abort();jobs.clear()};
   },[]);
-  const cancelLuna=useCallback(()=>{
-    const current=pendingLuna.current;
-    if(!current)return false;
-    pendingLuna.current=null;current.abort();setSectionPreview(null);
-    setLunaStatus({state:'idle',message:'Rewrite cancelled.'});
-    return true;
+  const cancelLuna=useCallback((sectionId?:string)=>{
+    const jobs=pendingLuna.current;
+    for(const [id,job] of jobs){
+      if(sectionId!==undefined && sectionId!==id)continue;
+      jobs.delete(id);
+      job.controller.abort();
+      if(!job.retained)setHistory(h=>h.filter(entry=>entry.id!==job.editId));
+      setRewriteStatuses(rows=>rows.filter(row=>row.sectionId!==id));
+    }
   },[]);
   const previousEdit=useRef(null);
   const displayDraft=useCallback(next=>{
@@ -161,20 +197,18 @@ export default function App({session}) {
     recordReplacement(draft,project);
   }
   function recordReplacement(draft,previous){
-    const before={draft:latestStateRef.current,project:previous};
-    cancelLuna();setSectionPreview(null);setLivePreview(null);setLastRewrite([]);setLunaStatus({state:'idle',message:''});
+    const before={id:++editSequence.current,draft:latestStateRef.current,project:previous};
+    cancelLuna();setSectionPreview(null);setLivePreview(null);setRewriteStatuses([]);
     setStorageError('');setInspect(null);setResizeId(null);setExpandBlock(null);setGuideSec(null);
     setHistory(h=>[...h.slice(-39),before]);previousEdit.current=null;
-    const maxSection=Math.max(0,...session.project().sections.map(s=>Number(/^section-(\d+)$/.exec(s.id)?.[1])||0));
-    secIdCounterRef.current=Math.max(secIdCounterRef.current,1+maxSection);
+    secIdCounterRef.current=Math.max(secIdCounterRef.current,(window as any).WordShiftDocument.nextSectionNumber(session.project()));
     const maxCustom=Math.max(0,...Object.keys(draft.catalog).map(id=>Number(/^custom-(\d+)$/.exec(id)?.[1])||0));
     customCounterRef.current=Math.max(customCounterRef.current,1+maxCustom);
     displayDraft(draft);
   }
   const applyDraft=useCallback(d=>{
-    setSectionPreview(null);
-    if(!cancelLuna())setLunaStatus({state:'idle',message:''});
-    const next={...d,wordLimit:d.wordLimit??latestStateRef.current.wordLimit};
+    const previous=latestStateRef.current;
+    const next={...d,wordLimit:d.wordLimit??previous.wordLimit};
     const before=previousEdit.current;
     previousEdit.current=null;
     try{session.save(next)}catch(error){
@@ -182,92 +216,143 @@ export default function App({session}) {
       return false;
     }
     setStorageError('');
+    for(const [id,job] of pendingLuna.current)if(!sameDraftSection(job.base,next,id))cancelLuna(id);
+    setRewriteStatuses(rows=>rows.filter(row=>sameDraftSection(previous,next,row.sectionId)));
+    setSectionPreview(preview=>preview&&next.sections.some(s=>s.id===preview.inputSection.id)?squeeze(next,preview.inputSection.id,preview.wanted):null);
     if(before)setHistory(h=>[...h.slice(-39),before]);
     displayDraft(next);
     return true;
   },[session,cancelLuna,displayDraft]);
   const remember=useCallback((draft,project?)=>{
-    cancelLuna();
-    previousEdit.current={draft,project};
-  },[cancelLuna]);
-  const rewriteLive=useCallback(async (base,owner,focusId:string|null,targetWords:number,plan:ReturnType<typeof squeeze>|null=null)=>{
-    const working=plan?.draft||base;
+    const entry={id:++editSequence.current,draft,project};
+    previousEdit.current=entry;
+    return entry.id;
+  },[]);
+  const rewriteLive=useCallback(async (base,owner,focusId:string|null,targetWords:number,committedEdit?:number,gestureWords?:number,previewLines?:Record<string,string>)=>{
     const scope=focusId?'sentence':'section';
     const ids=focusId?[focusId]:owner.blockIds;
     if(!ids.length || owner.locked)return;
-    if(ids.length>200 || targetWords>2000){setSectionPreview(null);setLunaStatus({state:'error',message:'Resize a smaller selection. A single model request supports up to 200 sentences and 2,000 target words.'});return}
     const labels=focusId?'Sentence':owner.title;
-    const previous=computeSectionHydration(owner,working.catalog).sentencesById;
+    const previous=computeSectionHydration(owner,base.catalog).sentencesById;
     const sentences=ids.map(id=>{
-      const b=working.catalog[id],r=preservation(b),known=factOptions(b);
+      const b=base.catalog[id],r=preservation(b),known=factOptions(b);
+      const saved=previewLines?.[id]??(focusId?nearestWording(allowedWordings(b,owner.themeKey,owner.blockIds.indexOf(id)),previous[id],targetWords)?.text:undefined);
       return {id,text:previous[id],source:b.sourceText||b.tiers[0],exact:r.exact||undefined,
+        previewText:!r.exact&&saved!==previous[id]?saved:undefined,
         meaning:r.facts.map(fid=>known.find(f=>f.id===fid)?.label||fid),
         phrases:r.phrases.map(text=>({text,count:r.phraseCounts?.[text]||1,edge:r.phraseEdges?.[text]}))};
     });
-    cancelLuna();
+    cancelLuna(owner.id);
     const originalWords=sentences.reduce((sum,s)=>sum+countWords(s.text),0);
+    const info={sectionId:owner.id,sectionTitle:owner.title,focusId,fromWords:gestureWords??originalWords,targetWords};
+    let closestWords:number|null=null;
+    function reportFailure(reason:string){
+      const closest=closestWords===null?'unavailable':closestWords+' words';
+      showRewrite({...info,state:'error',reason,closestWords,lines:[],
+        message:labels+' · Target: '+targetWords+' words · Closest candidate: '+closest+' · '+reason+' Current wording kept.'});
+    }
+    if(ids.length>200 || targetWords>2000){reportFailure('A single rewrite supports up to 200 sentences and 2,000 target words.');return}
     if(targetWords===originalWords || sentences.every(s=>!!s.exact))return;
     if(focusId && !service.current.model){
       const block=base.catalog[focusId],text=previous[focusId],diff=targetWords-originalWords;
       const options=lengthChoices(block,owner,owner.blockIds.indexOf(focusId),text)
         .filter(option=>(option.words-originalWords)*diff>0)
         .sort((a,b)=>Math.abs(a.words-targetWords)-Math.abs(b.words-targetWords));
-      if(!options.length){setLunaStatus({state:'idle',message:'Connect a model or add another wording to resize this sentence.'});return}
+      if(!options.length){reportFailure('Connect a model or add another wording to resize this sentence.');return}
       remember(base);if(!applyDraft(sentencePatch(base,owner,focusId,block,options[0].text)))return;
-      setLunaStatus({state:'done',message:'Local wording · '+originalWords+' → '+options[0].words+' words'});setLastRewrite([]);return;
+      showRewrite({...info,state:'done',actualWords:options[0].words,lines:[],message:'Local wording · '+originalWords+' → '+options[0].words+' words'});return;
     }
     const controller=new AbortController();
-    pendingLuna.current=controller;
-    setLunaStatus({state:'working',message:labels+' · '+originalWords+' → '+targetWords+' words requested. Rewriting…'});
+    const editId=committedEdit??++editSequence.current;
+    if(committedEdit===undefined)setHistory(h=>[...h.slice(-39),{id:editId,draft:base}]);
+    pendingLuna.current.set(owner.id,{controller,base,editId,retained:committedEdit!==undefined});
+    const editable=sentences.filter(s=>!s.exact);
+    const remaining=targetWords-sentences.reduce((sum,s)=>sum+(s.exact?countWords(s.text):0),0);
+    const budgets=remaining>=editable.length?(window as any).WordShiftDocument.planWordBudgets(editable,remaining):[];
+    const pendingWords=Object.fromEntries(editable.map((s,i)=>[s.id,budgets[i]??null]));
+    showRewrite({...info,state:'working',pendingWords,lines:[],message:labels+' · '+originalWords+' → '+targetWords+' words requested. Rewriting…'});
     try{
       if(!service.current.model)throw Error('Connect a model to generate a new wording.');
       const res=await fetch('/api/fluid-rewrite',{method:'POST',headers:{'Content-Type':'application/json','X-WordShift-Token':service.current.token},signal:controller.signal,
         body:JSON.stringify({scope,targetWords,sectionTitle:owner.title,sentences})});
       const result=await res.json();
-      if(!res.ok)throw Error(result.error?.message||'The model could not complete the rewrite.');
+      if(!res.ok){
+        const closest=result.error?.details?.closestWords;
+        if(Number.isInteger(closest)&&closest>=0)closestWords=closest;
+        throw Error(result.error?.message||'The model could not complete the rewrite.');
+      }
       const checked=sentences.reduce((n,s)=>n+(s.exact?0:s.meaning.length),0);
       if(!Array.isArray(result.sentences)||result.sentences.length!==ids.length||result.model!==service.current.model||
          result.verifiedMeanings<checked||(checked>0&&!Number.isInteger(result.verifiedMeanings))||result.targetWords!==targetWords)
         throw Error('The rewrite could not be verified.');
-      const nextCatalog={...working.catalog},layout={...previous};
+      if(result.sentences.every(row=>typeof row?.text==='string'&&row.text.trim()))
+        closestWords=result.sentences.reduce((sum,row)=>sum+countWords(row.text),0);
+      const updatedBlocks:Record<string,ContentBlock>={},layout={...previous};
       let actual=0;
       sentences.forEach((input,index)=>{
-        const proposal=result.sentences[index],b=nextCatalog[input.id],r=preservation(b);
-        if(proposal?.id!==input.id||typeof proposal.text!=='string'||!proposal.text.trim()||
-          (r.exact&&proposal.text!==r.exact)||!r.phrases.every(q=>phraseRetained(proposal.text,q,r)))
-          throw Error('A protected wording or a sentence was missing.');
+        const proposal=result.sentences[index],b=base.catalog[input.id],r=preservation(b);
+        if(proposal?.id!==input.id||typeof proposal.text!=='string'||!proposal.text.trim())
+          throw Error('A requested sentence was missing or could not be matched to the draft.');
+        if(r.exact&&proposal.text!==r.exact)throw Error('The rewrite changed a locked sentence.');
+        if(!r.phrases.every(q=>phraseRetained(proposal.text,q,r)))throw Error('The rewrite changed protected words.');
         const text=proposal.text;
         actual+=countWords(text);
         layout[input.id]=text;
-        nextCatalog[input.id]={...b,extraWordings:[...new Set([...(b.extraWordings||[]),text])],
+        updatedBlocks[input.id]={...b,extraWordings:[...new Set([...(b.extraWordings||[]),text])],
           extraFacts:{...b.extraFacts,[text]:[...new Set([...(b.extraFacts?.[text]||[]),...r.facts])]}};
       });
       if(actual!==result.actualWords)throw Error('The returned word count could not be verified.');
-      if(pendingLuna.current!==controller)return;
-      pendingLuna.current=null;
+      if(pendingLuna.current.get(owner.id)?.controller!==controller)return;
       const latest=latestStateRef.current;
-      if(latest.catalog!==base.catalog||latest.sections!==base.sections||latest.shelfIds!==base.shelfIds||latest.wordLimit!==base.wordLimit){
-        setSectionPreview(null);setLunaStatus({state:'idle',message:'The draft changed during the rewrite. Drag again to use its current wording.'});return;
+      if(!sameDraftSection(base,latest,owner.id)){cancelLuna(owner.id);return}
+      const displayed=latest.sections.find(s=>s.id===owner.id);
+      const oldLines=computeSectionHydration(displayed,latest.catalog).sentencesById;
+      const changed=ids.some(id=>oldLines[id]!==layout[id]);
+      const budget=Object.values<string>(layout).reduce((n,t)=>n+countWords(t),0);
+      const revisedSection={...displayed,budgetWords:budget,authoredLayout:{budget,sentences:layout}};
+      const withWording=draft=>({...draft,catalog:{...draft.catalog,...updatedBlocks},
+        sections:draft.sections.map(s=>s.id===owner.id?revisedSection:s)});
+      pendingLuna.current.delete(owner.id);
+      const lines=sentences.map(s=>({id:s.id,label:base.catalog[s.id].label,before:oldLines[s.id],after:layout[s.id],
+        meanings:s.meaning,phrases:s.phrases.map(p=>p.text),locked:!!s.exact,restored:result.sourceRestoredIds?.includes(s.id)===true}));
+      const match=(window as any).WordShiftDocument.targetStatus(targetWords,actual);
+      if(!match.met){
+        if(committedEdit===undefined)setHistory(h=>h.filter(entry=>entry.id!==editId));
+        if(!result.approximate || !changed){
+          reportFailure('The model did not produce a different verified wording within the requested range.');
+          return;
+        }
+        const note='Target '+targetWords+' words (±'+match.tolerance+'). The closest verified wording is '+actual+' words.';
+        showRewrite({...info,state:'offered',closestWords:actual,lines,message:note+' Your current wording is still in place.',
+          useCandidate:()=>{
+            const current=latestStateRef.current;
+            if(!sameDraftSection(latest,current,owner.id)||pendingLuna.current.has(owner.id))return;
+            remember(current);
+            if(applyDraft(withWording(current)))showRewrite({...info,state:'done',actualWords:actual,approximate:true,lines,
+              message:'Applied the '+actual+'-word alternative you chose. '+note+' Undo is available.'});
+          }});
+        return;
       }
-      const changed=plan?.membershipChanged||ids.some(id=>previous[id]!==layout[id]);
-      setSectionPreview(null);
       if(changed){
-        const budget=Object.values<string>(layout).reduce((n,t)=>n+countWords(t),0);
-        remember(base);
-        if(!applyDraft({...working,catalog:nextCatalog,sections:working.sections.map(s=>s.id===owner.id?
-          {...s,budgetWords:budget,authoredLayout:{budget,sentences:layout}}:s)}))return;
-      }
-      setLastRewrite(sentences.map(s=>({id:s.id,label:base.catalog[s.id].label,before:s.text,after:layout[s.id],
-        meanings:s.meaning,phrases:s.phrases.map(p=>p.text),locked:!!s.exact,restored:result.sourceRestoredIds?.includes(s.id)===true})));
-      setLunaStatus({state:'done',message:labels+' · '+originalWords+' → '+actual+' words, target '+targetWords+' · '+result.model+
-        (result.approximate?' · closest verified wording, '+Math.abs(actual-targetWords)+'w '+(actual>targetWords?'above':'below')+' target':'')+
-        (checked?' · '+checked+' protected meaning'+(checked===1?'':'s')+' checked':'')+(changed?' · Undo available':' · current wording retained')});
+        if(!applyDraft(withWording(latest))){
+          if(committedEdit===undefined)setHistory(h=>h.filter(entry=>entry.id!==editId));
+          reportFailure('The revised wording could not be saved.');
+          return;
+        }
+        // Undo follows gesture order even if different sections finish in reverse order.
+        setHistory(h=>h.map(entry=>entry.id>editId && sameDraftSection(base,entry.draft,owner.id)?
+          {...entry,draft:withWording(entry.draft)}:entry));
+      }else if(committedEdit===undefined)setHistory(h=>h.filter(entry=>entry.id!==editId));
+      showRewrite({...info,state:'done',actualWords:actual,approximate:result.approximate,lines,message:labels+' · '+originalWords+' → '+actual+' words, target '+targetWords+' · '+result.model+
+        (result.usedSavedPreview?' · checked and applied the saved preview':'')+
+        (checked?' · '+checked+' protected meaning'+(checked===1?'':'s')+' checked':'')+(changed||committedEdit!==undefined?' · Undo available':' · current wording retained')});
     }catch(err){
-      if(controller.signal.aborted||pendingLuna.current!==controller)return;
-      pendingLuna.current=null;setSectionPreview(null);
-      setLunaStatus({state:'error',message:labels+' · '+(err instanceof Error?err.message:'Connection failed.')+' Current wording kept.'});
+      if(controller.signal.aborted||pendingLuna.current.get(owner.id)?.controller!==controller)return;
+      pendingLuna.current.delete(owner.id);
+      if(committedEdit===undefined)setHistory(h=>h.filter(entry=>entry.id!==editId));
+      reportFailure(err instanceof Error?err.message:'Connection failed.');
     }
-  },[applyDraft,remember,cancelLuna]);
+  },[applyDraft,remember,cancelLuna,showRewrite]);
   const restore=useCallback(d=>{
     if(!applyDraft(d))return false;
     setTensionSectionId(null);setHoveredBlockId(null);setFlyingPebbles([]);
@@ -283,21 +368,20 @@ export default function App({session}) {
   },[showWhisper]);
   const undo=()=>{
     if(sentenceGesture.current){endSentenceGesture(true);return}
-    if(cancelLuna())return;
     if(activeBase.current || blockDrag){cancel();return;}
     if(!history.length)return;
     const prev=history[history.length-1];
+    for(const [id,job] of pendingLuna.current)if(job.editId===prev.id)cancelLuna(id);
     if(prev.project){
-      try{displayDraft(session.replaceProject(prev.project));setStorageError('');setLunaStatus({state:'idle',message:''});setLastRewrite([]);setInspect(null);setResizeId(null);}
+      try{cancelLuna();displayDraft(session.replaceProject(prev.project));setStorageError('');setRewriteStatuses([]);setInspect(null);setResizeId(null);}
       catch(e){setStorageError(String(e));return}
     }else if(!restore(prev.draft))return;
-    setHistory(h=>h.slice(0,-1));showWhisper('Undone · '+total(prev.draft)+' words','indigo');
+    setHistory(h=>h.filter(entry=>entry.id!==prev.id));showWhisper('Undone · '+total(prev.draft)+' words','indigo');
   };
   useEffect(()=>{
     const key=e=>{
       if(e.target.closest?.('dialog'))return;
       if(e.key==='Escape'){
-        cancelLuna();
         if(dividerDrag||blockDrag)cancel();
         else {setInspect(null);setHoveredBlockId(null);}
       }
@@ -312,18 +396,19 @@ export default function App({session}) {
 
   // A drag on a sentence changes only that sentence and creates one undo entry.
   const [resizeId,setResizeId]=useState<string|null>(null);
+  const [protectionNotice,setProtectionNotice]=useState('');
   const sentenceGesture=useRef(null);
   const suppressSentenceClick=useRef(false);
   const [anchorPreview,setAnchorPreview]=useState<{id:string,ready:boolean}|null>(null);
-  const anchorSentence=useCallback((id:string)=>{
+  const setAnchor=useCallback((id:string,solid:boolean)=>{
     const base=latestStateRef.current,block=base.catalog[id];
     const owner=base.sections.find(s=>s.blockIds.includes(id));
     if(!block||!owner||owner.locked)return;
-    if(isProtected(block)){showWhisper('This idea is already protected from squeeze-out.');return}
+    if(!!block.solid===solid){if(solid)showWhisper('This idea is already anchored.');return}
     remember(base);
-    if(!applyDraft({...base,catalog:{...base.catalog,[id]:{...block,solid:true}}}))return;
-    setJustSolidifiedId(id);setTimeout(()=>setJustSolidifiedId(null),850);
-    showWhisper('Anchored · '+block.label+' · wording can still change','indigo');
+    if(!applyDraft({...base,catalog:{...base.catalog,[id]:{...block,solid}}}))return;
+    if(solid){setJustSolidifiedId(id);setTimeout(()=>setJustSolidifiedId(null),850)}
+    showWhisper((solid?'Anchored · ':'Anchor removed · ')+block.label,'indigo');
   },[remember,applyDraft,showWhisper]);
   const sentenceHandleRefs=useRef<Record<string,HTMLButtonElement|null>>({});
   const openSentenceResize=(id:string)=>{
@@ -338,7 +423,6 @@ export default function App({session}) {
     const bounds=liveSentenceBounds(base.catalog[id],text);
     suppressSentenceClick.current=false;
     if(kind==='range'&&bounds.min===bounds.max)return;
-    cancelLuna();
     const words=countWords(text);
     sentenceGesture.current={id,kind,base,owner,bounds,startX:event.clientX,startY:event.clientY,
       axis:kind==='range'?'horizontal':null,anchorReady:false,originalText:text,words,targetWords:words,pointer:event.pointerId};
@@ -352,6 +436,7 @@ export default function App({session}) {
     const bounds=gesture?.bounds||liveSentenceBounds(base.catalog[id],computeSectionHydration(owner,base.catalog).sentencesById[id]);
     const targetWords=Math.min(bounds.max,Math.max(bounds.min,Math.round(requested)));
     if(gesture){
+      if(targetWords!==gesture.targetWords)cancelLuna(owner.id);
       gesture.targetWords=targetWords;
       const currentText=computeSectionHydration(owner,base.catalog).sentencesById[id];
       const options=allowedWordings(base.catalog[id],owner.themeKey,owner.blockIds.indexOf(id));
@@ -384,9 +469,12 @@ export default function App({session}) {
     if(!g||(pointer!==undefined&&g.pointer!==pointer))return;
     sentenceGesture.current=null;setAnchorPreview(null);setLivePreview(null);
     if(cancelled){suppressSentenceClick.current=true;return}
-    if(g.axis==='vertical'&&g.anchorReady)anchorSentence(g.id);
-    else if(g.axis==='horizontal'&&g.targetWords!==g.words)void rewriteLive(g.base,g.owner,g.id,g.targetWords);
-  },[rewriteLive,anchorSentence]);
+    if(g.axis==='vertical'&&g.anchorReady)setAnchor(g.id,true);
+    else if(g.axis==='horizontal'&&g.targetWords!==g.words){
+      const latest=latestStateRef.current,owner=latest.sections.find(s=>s.id===g.owner.id&&s.blockIds.includes(g.id));
+      if(owner)void rewriteLive(latest,owner,g.id,g.targetWords);
+    }
+  },[rewriteLive,setAnchor]);
   useEffect(()=>{
     const escape=(e:KeyboardEvent)=>{
       if(e.key!=='Escape'||document.querySelector('dialog[open]'))return;
@@ -401,19 +489,18 @@ export default function App({session}) {
     return ()=>{window.removeEventListener('keydown',escape);window.removeEventListener('blur',blur)};
   },[endSentenceGesture,resizeId]);
   function sentenceControls(sec){
-    if(!resizeId||sec.locked||!sec.blockIds.includes(resizeId))return null;
+    if(sec.locked)return null;
     const id=resizeId,block=catalog[id],text=sentenceGesture.current?.id===id?sentenceGesture.current.originalText:sec.hydration.sentencesById[id];
     const n=countWords(text),p=preservation(block),{min,max}=liveSentenceBounds(block,text);
     const target=livePreview?.id===id?livePreview.targetWords:n;
     const index=sec.blockIds.indexOf(id);
-    const labels=p.facts.map(f=>factOptions(block).find(item=>item.id===f)?.label||f);
     return <div id={'sentence-length-'+id} className="sentence-controls" role="group" aria-label="Adjust one sentence">
       <div className="sentence-heading"><strong>Sentence length</strong><span>{block.label}</span>
         <b aria-live="polite">{target===n?n+' words':n+' → '+target+' words'}</b>
         <button className="sentence-close" aria-label="Close sentence length" onClick={()=>{setResizeId(null);sentenceHandleRefs.current[id]?.focus({preventScroll:true})}}>×</button>
       </div>
-      <div className="length-status"><strong>{p.exact?'Whole sentence locked':hasRequirements(block)?'Protected during rewriting':'Flexible wording'}</strong>
-        <span>{p.exact?'A section rewrite keeps this sentence exactly.':'Release the slider to request a wording at this length.'}</span></div>
+      <div className="length-status">{p.exact?'Sentence locked. Use the Verbatim badge to unlock it.':
+        service.current.model?'Release to request wording at the target length.':'Release to use the closest saved length in this direction.'}</div>
       <div className="sentence-track">
         <button aria-label="Shorten by three words" disabled={!!p.exact||target<=min} onClick={()=>previewSentenceLength(id,Math.max(min,target-3))}>−</button>
         <div className="length-scale"><input aria-label="Sentence word target" type="range" min={min} max={Math.max(min+1,max)} step={1} value={target} disabled={!!p.exact}
@@ -428,7 +515,7 @@ export default function App({session}) {
           }}/></div>
         <button aria-label="Lengthen by three words" disabled={!!p.exact||target>=max} onClick={()=>previewSentenceLength(id,Math.min(max,target+3))}>+</button>
       </div>
-      {(labels.length>0||p.phrases.length>0)&&<ul className="live-protection-list">{labels.map(label=><li key={'m'+label}><strong>Meaning</strong> · {label}</li>)}{p.phrases.map(phrase=><li key={'p'+phrase}><strong>Exact words</strong> · “{phrase}”</li>)}</ul>}
+      <button type="button" disabled={!!p.exact} onClick={()=>setExpandBlock(id)}>Add a longer wording</button>
       <SentenceWordings block={block} themeKey={sec.themeKey} index={index} text={text} target={target}
         previewing={livePreview?.id===id} onUse={wording=>{remember(current);applyDraft(sentencePatch(current,sec,id,block,wording))}}/>
       {block.sourceText&&<details className="wording-list"><summary>Compare with imported sentence</summary>
@@ -493,26 +580,59 @@ export default function App({session}) {
   const hydratedSections = useMemo(() => visibleSections.map(sec=>({
     ...sec,hydration:computeSectionHydration(sec,visibleCatalog)
   })),[visibleSections,visibleCatalog]);
+  const sentenceHints=useMemo(()=>{
+    const hints=new Map<string,{before?:string,delta?:number}>();
+    if(!livePreview)return hints;
+    const focus=livePreview.scope==='sentence'?livePreview.id:null;
+    const start=sections.find(s=>focus?s.blockIds.includes(focus):s.id===livePreview.id);
+    const section=hydratedSections.find(s=>s.id===start?.id);
+    if(!start||!section||start.locked)return hints;
+    const original=computeSectionHydration(start,catalog);
+    if(livePreview.targetWords===(focus?countWords(original.sentencesById[focus]):original.actualWords))return hints;
+    const lines=section.hydration.sentencesById;
+    const editable=[];
+    let remaining=livePreview.targetWords;
+    for(const id of focus?[focus]:section.blockIds){
+      const block=visibleCatalog[id],rules=preservation(block);
+      if(rules.exact){remaining-=countWords(lines[id]);continue}
+      const before=original.sentencesById[id]??'';
+      if(before!==lines[id])hints.set(id,{before});
+      const text=sectionPreview?.inputSection.authoredLayout.sentences[id]??before;
+      editable.push({id,text,meaning:factOptions(block).filter(f=>rules.facts.includes(f.id)).map(f=>f.label),
+        phrases:rules.phrases.map(p=>({text:p,count:rules.phraseCounts?.[p]??1,edge:rules.phraseEdges?.[p]}))});
+    }
+    if(editable.length && remaining>=editable.length){
+      const budgets=(window as any).WordShiftDocument.planWordBudgets(editable,remaining);
+      editable.forEach((row,i)=>{
+        const delta=budgets[i]-countWords(lines[row.id]);
+        if(delta && !hints.has(row.id))hints.set(row.id,{delta});
+      });
+    }
+    return hints;
+  },[livePreview,sectionPreview,sections,catalog,visibleCatalog,hydratedSections]);
 
   const totalActualWords = useMemo(() => {
     return hydratedSections.reduce((sum, s) => sum + s.hydration.actualWords, 0);
   }, [hydratedSections]);
 
-  const totalVisualBarWords = useMemo(() => {
-    return hydratedSections.reduce((sum, s) => {
-      // During active divider drag on this section, reflect smooth continuous pointer width
-      if (dividerDrag?.secId === s.id) {
-        return sum+(livePreview?.id===s.id?livePreview.targetWords:s.hydration.actualWords);
-      }
-      return sum + s.hydration.actualWords;
-    }, 0);
-  }, [hydratedSections, dividerDrag, livePreview]);
-
-  const scaleMaxWords = useMemo(() => {
-    if (dividerDrag?.scaleWords) return dividerDrag.scaleWords;
-    if(limitPreview)return limitPreview.domain;
-    return Math.min(Number.MAX_SAFE_INTEGER,Math.max(SCALE_MAX_BASE,totalVisualBarWords*1.18,wordLimit*1.12));
-  }, [totalVisualBarWords, dividerDrag,wordLimit,limitPreview]);
+  const spanWords=sec=>sectionPreview?.inputSection.id===sec.id?sectionPreview.wanted:sec.hydration.actualWords;
+  const comparisons:BarComparison[]=[];
+  let totalVisualBarWords=0;
+  for(const section of hydratedSections){
+    const status=rewriteStatuses.find(row=>row.sectionId===section.id);
+    const preview=dividerDrag?.secId===section.id&&livePreview?.scope==='section'&&livePreview.id===section.id;
+    if(preview || (status && !status.focusId)){
+      comparisons.push({id:section.id,title:section.title,start:totalVisualBarWords,
+        reference:preview?dividerDrag.startBudget:section.hydration.actualWords,
+        target:preview?livePreview.targetWords:status.targetWords,state:preview?'preview':status.state});
+    }
+    totalVisualBarWords+=spanWords(section);
+  }
+  // A target can extend into a neighbour or beyond the current draft. Keep its endpoint on the axis.
+  const scaleMaxWords=Math.min(Number.MAX_SAFE_INTEGER,Math.max(totalVisualBarWords,
+    dividerDrag?.scaleWords??limitPreview?.domain??Math.max(SCALE_MAX_BASE,totalVisualBarWords*1.18,wordLimit*1.12),
+    ...comparisons.map(c=>c.start+Math.max(c.reference,c.target))));
+  const barFeedback=placeComparisons(comparisons,scaleMaxWords,axisWidth);
 
   const isWithinLimit = totalActualWords <= visibleLimit;
   const limitLeftPct = 100*(visibleLimit/scaleMaxWords);
@@ -520,7 +640,8 @@ export default function App({session}) {
   const rough=scaleMaxWords/ticksTarget, magnitude=10**Math.floor(Math.log10(rough));
   const tickStep=magnitude*([1,2,2.5,5,10].find(step=>step>=rough/magnitude)??10);
   const rulerTicks=Array.from({length:Math.floor(scaleMaxWords/tickStep)+1},(_,i)=>i*tickStep);
-  const narrowSections=hydratedSections.filter(sec=>(sectionPreview?.inputSection.id===sec.id?sectionPreview.wanted:sec.hydration.actualWords)/scaleMaxWords*axisWidth<130);
+  const sectionDetails=hydratedSections.find(sec=>sec.id===detailId);
+  const segmentPixels=sec=>spanWords(sec)*axisWidth/scaleMaxWords;
   function commitWordLimit(n) {
     setLimitPreview(null);
     if(n===wordLimit) return;
@@ -574,18 +695,29 @@ export default function App({session}) {
   }
   function commitSqueeze(base,secId,targetWords){
     const start=base.sections.find(s=>s.id===secId);
-    if(!start||start.locked||computeSectionHydration(start,base.catalog).actualWords===targetWords){setSectionPreview(null);return;}
+    if(!start||start.locked){setSectionPreview(null);return}
+    const fromWords=computeSectionHydration(start,base.catalog).actualWords;
+    if(fromWords===targetWords){setSectionPreview(null);return}
     const plan=squeeze(base,secId,targetWords),input=plan.inputSection;
     setCompletedGestures(g=>({...g,squeeze:true}));
     if(connection.endsWith(' · ready')&&input.blockIds.some(id=>!preservation(plan.draft.catalog[id]).exact)
         &&targetWords!==input.budgetWords){
-      setSectionPreview(plan);
-      void rewriteLive(base,input,null,targetWords,plan);
+      let committedEdit:number|undefined;
+      if(plan.membershipChanged){
+        committedEdit=remember(base);
+        if(!applyDraft(plan.draft)){setSectionPreview(null);return}
+      }
+      setSectionPreview(null);
+      const previewSection=plan.draft.sections.find(s=>s.id===secId);
+      const previewLines=computeSectionHydration(previewSection,plan.draft.catalog).sentencesById;
+      void rewriteLive(latestStateRef.current,input,null,targetWords,committedEdit,fromWords,previewLines);
       return;
     }
     const after=plan.draft.sections.find(s=>s.id===secId);
-    if(plan.membershipChanged||after.budgetWords!==computeSectionHydration(start,base.catalog).actualWords){
+    if(plan.membershipChanged||after.budgetWords!==fromWords){
       remember(base);if(!applyDraft(plan.draft))return;
+      showRewrite({sectionId:secId,sectionTitle:start.title,focusId:null,state:'done',fromWords,targetWords,actualWords:after.budgetWords,
+        lines:[],message:'Applied the available wording and shelf placement · '+after.budgetWords+' words'});
     }
     setSectionPreview(null);
     const delta=plan.removed.length?' · Shelved '+plan.removed.map(id=>base.catalog[id].label).join(', '):
@@ -598,7 +730,7 @@ export default function App({session}) {
     const base=latestStateRef.current,sec=base.sections.find(s=>s.id===displayed.id);
     const bounds=dividerBounds(sec,base);
     if(bounds.min===bounds.max||!sec.blockIds.length&&!restorableIdeas(base,sec.id).length)return;
-    e.preventDefault();e.stopPropagation();cancelLuna();
+    e.preventDefault();e.stopPropagation();
     const startBudget=computeSectionHydration(sec,base.catalog).actualWords;
     activeBase.current=base;
     setInspect(null);setHoveredBlockId(null);setPhysicsWhisper(null);
@@ -617,8 +749,9 @@ export default function App({session}) {
       if(e.pointerId!==drag.pointer)return;
       const targetWords=dividerTarget(drag,e.clientX);
       if(targetWords===lastTarget)return;
+      cancelLuna(drag.secId);
       lastTarget=targetWords;
-      const plan=squeeze(base,drag.secId,targetWords);
+      const plan=squeeze(latestStateRef.current,drag.secId,targetWords);
       const reversed=visibleRemoved.filter(id=>!plan.removed.includes(id));
       if(reversed.length)setFlyingPebbles(flying=>flying.filter(p=>!reversed.includes(p.blockId)));
       for(const id of plan.removed)if(!visibleRemoved.includes(id))launchPopOutAnimation(id,base.catalog[id].label,'To shelf ↑');
@@ -633,7 +766,7 @@ export default function App({session}) {
       activeBase.current=null;
       document.body.style.userSelect='';document.body.style.cursor='';
       setDividerDrag(null);setTensionSectionId(null);setLivePreview(null);
-      commitSqueeze(base,drag.secId,targetWords);
+      commitSqueeze(latestStateRef.current,drag.secId,targetWords);
     };
     const cancelled=e=>{if(e.pointerId===drag.pointer)cancel()};
     const escape=(e:KeyboardEvent)=>{
@@ -645,7 +778,7 @@ export default function App({session}) {
   },[dividerDrag,rewriteLive,cancel,connection]);
   const step=(e,sec)=>{
     if(!['ArrowLeft','ArrowRight'].includes(e.key)||dividerDrag||blockDrag)return;
-    e.preventDefault();cancelLuna();
+    e.preventDefault();cancelLuna(sec.id);
     const base=latestStateRef.current,start=base.sections.find(s=>s.id===sec.id);
     const {min,max}=dividerBounds(start,base),increment=e.shiftKey?10:1;
     const words=computeSectionHydration(start,base.catalog).actualWords;
@@ -674,7 +807,7 @@ export default function App({session}) {
   const startBlockPointerGesture = (e, blockId, originZone, fromSectionId = null) => {
     // Ignore right-clicks
     if (e.button!==0 || dividerDrag || blockDrag) return;
-    cancelLuna();
+    suppressCardClick.current=null;
     setPhysicsWhisper(null);
     e.stopPropagation();
 
@@ -701,8 +834,9 @@ export default function App({session}) {
       }
     }
 
-    for (const [id,el] of Object.entries(detailRefs.current)) {
-      if(!el)continue;
+    const el=detailPanel.current;
+    if(el){
+      const id=el.dataset.slimSection;
       const r=el.getBoundingClientRect();
       if(x>=r.left&&x<=r.right&&y>=r.top&&y<=r.bottom){
         const gap=el.querySelector('[data-detail-gap]')?.getBoundingClientRect();
@@ -771,10 +905,8 @@ export default function App({session}) {
       if(e.pointerId!==blockDrag.pointer)return;
       document.body.style.userSelect='';document.body.style.cursor='';
       setBlockDrag(null);
-      if(!blockDrag.active){
-        setInspect(v=>v===blockDrag.blockId?null:blockDrag.blockId);
-        return;
-      }
+      if(!blockDrag.active)return;
+      suppressCardClick.current=blockDrag.blockId;
       const target=hitTestDropZones(e.clientX,e.clientY);
       const base=latestStateRef.current;
       const plan=dropPlan(base,blockDrag,target,e.clientY,'sec-'+secIdCounterRef.current);
@@ -797,24 +929,30 @@ export default function App({session}) {
     plan.removed.forEach(id=>launchPopOutAnimation(id,base.catalog[id].label,'Displaced ↑'));
     if(!applyDraft(plan.draft))return;
     setInspect(null);setHoveredBlockId(null);
-    setJustSolidifiedId(plan.anchor);
-    setTimeout(()=>setJustSolidifiedId(null),850);
+    if(plan.anchor){setJustSolidifiedId(plan.anchor);setTimeout(()=>setJustSolidifiedId(null),850)}
     setCompletedGestures(g=>({...g,displaceOrTail:true}));
     showWhisper(plan.label+' · '+deltaLabel(total(plan.draft)-total(base))+moveSummary(plan),'indigo');
   }
-  function reorderSection(id,delta) {
+  function reorderSection(id:string,targetId:string,side:'before'|'after') {
     const base=latestStateRef.current;
     const index=base.sections.findIndex(s=>s.id===id);
-    const position=index+delta;
-    if(index<0 || position<0 || position>=base.sections.length) return;
+    const targetIndex=base.sections.findIndex(s=>s.id===targetId);
+    if(index<0 || targetIndex<0 || id===targetId) return;
+    const position=targetIndex+(side==='after'?1:0)-(index<targetIndex?1:0);
+    if(index===position)return;
     const reordered=[...base.sections];
     const [section]=reordered.splice(index,1);
     reordered.splice(position,0,section);
     remember(base);
-    applyDraft({...base,sections:reordered});
+    if(!applyDraft({...base,sections:reordered}))return;
     setInspect(null);
     setGuideSec(null);
     showWhisper(section.title+' moved to position '+(position+1)+' of '+reordered.length,'indigo');
+  }
+  function stepSection(id:string,delta:number) {
+    const all=latestStateRef.current.sections;
+    const neighbor=all[all.findIndex(sec=>sec.id===id)+delta];
+    if(neighbor)reorderSection(id,neighbor.id,delta>0?'after':'before');
   }
   function moveSummary(plan){
     return plan.removed.length?' · To shelf · '+plan.removed.map(id=>catalog[id].label).join(', '):'';
@@ -835,21 +973,38 @@ export default function App({session}) {
   const hoveredShelfBlock =
     hoveredBlockId && shelfIds.includes(hoveredBlockId) ? catalog[hoveredBlockId] : null;
 
+  const hoveredOrigin=hoveredShelfBlock?shelfOrigin(hoveredShelfBlock,sections):null;
   const draggedBlockObj = blockDrag?.active ? catalog[blockDrag.blockId] : null;
-  const originalIds=Object.keys(catalog).filter(id=>!catalog[id].unplacedNote&&!id.startsWith('custom-'));
   const current=latestStateRef.current;
   const preview=blockDrag?.active && dropPlan(current,blockDrag,blockDrag.hoverTarget,blockDrag.curY,'sec-'+secIdCounterRef.current);
   const growOwner=expandBlock&&sections.find(s=>s.blockIds.includes(expandBlock));
-  const focusId=inspect||hoveredBlockId;
-  const focused=hydratedSections.find(s=>s.blockIds.includes(focusId));
-  const line=focused?.hydration.sentencesById[focusId]||'';
   const guide=hydratedSections.find(s=>s.id===(dividerDrag?.secId||guideSec));
   const hint=guide?squeeze(current,guide.id,computeSectionHydration(current.sections.find(s=>s.id===guide.id),catalog).actualWords).hint:'';
-  const inspectItem=id=>setInspect(v=>v===id?null:id);
-  const access=(id,onShelf)=>({
-    tabIndex:0,role:'button','aria-label':'Inspect '+catalog[id].label,'aria-expanded':inspect===id,
+  function showSentence(id:string) {
+    const sentence=sentenceRefs.current[id];
+    if(!sentence)return;
+    setInspect(null);setDetailId(null);setResizeId(null);setHoveredBlockId(null);
+    setLocatedId(id);
+    sentence.focus({preventScroll:true});
+    sentence.scrollIntoView({block:'center',inline:'nearest'});
+  }
+  const coreControl=(id:string,locked:boolean)=><label className="core-control" title={catalog[id].solid?'Remove Solid Core anchor':'Anchor in section to prevent squeeze-out'}>
+    <input type="checkbox" checked={!!catalog[id].solid} disabled={locked}
+      aria-label={'Solid Core · '+catalog[id].label} onChange={e=>setAnchor(id,e.currentTarget.checked)}/>
+  </label>;
+  const access=(id:string,onShelf:boolean)=>({
+    'aria-label':(onShelf?'Move idea · ':'Show sentence · ')+catalog[id].label,
+    title:onShelf?'Choose a destination, or drag this idea':'Show sentence · right-click or Shift+F10 for placement',
+    'aria-keyshortcuts':'Shift+F10',
+    onClick:e=>{
+      if(e.detail>0&&suppressCardClick.current===id){suppressCardClick.current=null;return}
+      if(onShelf)setInspect({id,opener:e.currentTarget});else showSentence(id);
+    },
+    onContextMenu:e=>{e.preventDefault();setInspect({id,opener:e.currentTarget})},
     onFocus:()=>handleHoverBlock(id,onShelf),onBlur:()=>handleHoverBlock(null),
-    onKeyDown:e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();inspectItem(id)}}
+    onKeyDown:e=>{if(e.key==='ContextMenu'||(e.shiftKey&&e.key==='F10')){
+      e.preventDefault();setInspect({id,opener:e.currentTarget});
+    }}
   });
 
   return (
@@ -859,88 +1014,10 @@ export default function App({session}) {
     >
 
 
-      {/* TOP HEADER BAR (ZERO WORKSPACE BUTTONS — ONLY SUBTLE RESET LINK)    */}
-      <header className="bg-white/95 backdrop-blur-xs border-b border-slate-200/90 px-5 py-2.5 sticky top-0 z-30">
-        <div className="max-w-6xl mx-auto flex flex-wrap items-center justify-between gap-3">
-          {/* Title & Academic Venue Framing */}
-          <div className="flex items-center gap-3">
-            <div className="w-7 h-7 rounded-lg bg-slate-900 text-white flex items-center justify-center font-bold text-xs tracking-tighter shadow-xs">
-              WS
-            </div>
-            <div>
-              <div className="flex items-center gap-2">
-                <h1 className="text-sm font-bold tracking-tight text-slate-900">
-                  WordShift
-                </h1>
-                <span className="text-[11px] font-medium text-slate-400">·</span>
-                <span className="text-xs font-medium text-slate-600">
-                  Fluid &amp; Solid Surrogate Bar
-                </span>
-              </div>
-              <p className="text-[11px] text-slate-400 leading-tight hidden sm:block">
-                {session.title}
-              </p>
-            </div>
-          </div>
-
-          {/* Live Word Budget Status Pill + Subtle Reset Demo Link */}
-          <div className="flex flex-wrap items-center gap-3">
-            <button type="button" title="Edit document word limit" aria-label="Edit word limit" onClick={()=>setBudgetOpen(true)} disabled={!!dividerDrag||!!blockDrag}
-              className={`budget-button px-3.5 py-1 rounded-full text-xs font-semibold border transition-all duration-200 flex items-center gap-2 ${
-                isWithinLimit
-                  ? 'bg-emerald-50 text-emerald-900 border-emerald-300 shadow-2xs'
-                  : 'bg-rose-50 text-rose-900 border-rose-300 shadow-2xs'
-              }`}
-            >
-              <span className="tabular-nums font-bold text-sm">
-                {totalActualWords} / {visibleLimit} words
-              </span>
-              <span className="text-slate-300">—</span>
-              {isWithinLimit ? (
-                <span className="inline-flex items-center gap-1 text-emerald-700 font-bold">
-                  <Check className="w-3.5 h-3.5 stroke-[2.5]" />
-                  {visibleLimit-totalActualWords}w available
-                </span>
-              ) : (
-                <span className="text-rose-700 font-bold tabular-nums">
-                  {totalActualWords - visibleLimit}w over budget
-                </span>
-              )}<span className="budget-pencil" aria-hidden="true">✎</span>
-            </button>
-
-            <details className="examples-menu" ref={documentMenu}>
-              <summary>Document</summary>
-              <div><button onClick={()=>openTool('import')}>Import manuscript…</button>
-              <button onClick={()=>openTool('export')}>Export manuscript…</button></div>
-            </details>
-            <button className="text-xs font-semibold text-indigo-800" title="Undo last gesture (Ctrl+Z)" disabled={(!history.length&&lunaStatus.state!=='working')||!!dividerDrag||!!blockDrag} onClick={undo}>↶ Undo</button>
-            <details className="examples-menu"><summary><RotateCcw className="w-3 h-3" aria-hidden="true"/> Examples</summary>
-              <div><button onClick={handleResetDemo} disabled={!!dividerDrag||!!blockDrag}>Study-room abstract · 170w</button>
-              <button onClick={loadGrantExample} disabled={!!dividerDrag||!!blockDrag}>MRI grant · 228w</button></div>
-            </details>
-          </div>
-        </div>
-        <div className="max-w-6xl mx-auto flex items-center gap-2 flex-wrap text-xs mt-1" data-luna-status={lunaStatus.state}>
-          <button type="button" onClick={()=>openTool('connection')} className="font-semibold text-slate-700 underline">{connection}</button>
-          {session.notices?.length>0&&<span role="status">{session.notices.join(' ')}</span>}
-          {storageError&&<span role="alert">Could not save this edit. {storageError}</span>}
-          <span role="status" aria-live="polite" className={lunaStatus.state==='error'?'text-rose-700':'text-slate-600'}>
-            {livePreview?.scope==='sentence'?'Sentence target · '+livePreview.targetWords+' words · release to rewrite':lunaStatus.message}
-          </span>
-          {lunaStatus.state==='done'&&lastRewrite.length>0&&<details className="rewrite-receipt">
-            <summary>Compare this rewrite</summary>
-            <div className="rewrite-comparison">{lastRewrite.map(row=><section key={row.id}>
-              <h3>{row.label}{row.locked?' · Whole sentence held':row.restored?' · Imported wording restored':''}</h3>
-              {row.locked?<p>{row.after}</p>:<>
-                <p><strong>Before · {countWords(row.before)}w</strong> {row.before}</p>
-                <p><strong>After · {countWords(row.after)}w</strong> <HighlightedWording text={row.after} phrases={row.phrases}/></p>
-                {row.meanings.map(m=><small key={m}>Meaning checked by the model · {m}</small>)}
-                {row.phrases.map(t=><small key={t}>Exact words matched · “{t}”</small>)}
-              </>}
-            </section>)}</div></details>}
-          {lunaStatus.state==='working'&&<button className="text-indigo-800 underline" onClick={cancelLuna}>Cancel rewrite</button>}
-        </div>
-      </header>
+      <ManuscriptToolbar title={session.title} words={totalActualWords} limit={visibleLimit} connection={connection}
+        generating={rewriteStatuses.filter(s=>s.state==='working').length}
+        dragging={!!dividerDrag||!!blockDrag} canUndo={history.length>0} openBudget={()=>setBudgetOpen(true)} undo={undo}
+        openTool={openTool} tried={completedGestures} loadStudy={handleResetDemo} loadGrant={loadGrantExample}/>
       {tool==='review'&&<ReviewChanges project={project} onApply={replaceProject} onClose={()=>setTool(null)}/>}
       {tool&&tool!=='review'&&<DocumentTools key={tool} tool={tool} project={project} onImport={replaceProject}
         onConnection={(settings,token)=>{cancelLuna();updateConnection(settings,token)}} onClose={()=>setTool(null)}/>}
@@ -952,68 +1029,9 @@ export default function App({session}) {
       }}/>}
 
 
-      <div className="max-w-6xl w-full mx-auto px-5 pt-3">
-        <div className="rounded-xl bg-slate-900 text-slate-100 px-3.5 py-2 shadow-sm border border-slate-800">
-          <div
-            role="button" tabIndex={0} aria-expanded={!coachCollapsed} onKeyDown={e=>{if(['Enter',' '].includes(e.key)){e.preventDefault();setCoachCollapsed(v=>!v)}}}
-            onClick={() => setCoachCollapsed((c) => !c)}
-            className="flex items-center justify-between gap-2 cursor-pointer select-none"
-          >
-            <div className="flex items-center gap-2 text-xs font-semibold text-slate-200">
-              <Sparkles className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-              <span>Direct manipulation guide</span>
-              <span className="text-[11px] font-normal text-slate-400 hidden md:inline">
-                Preview as you drag · Esc cancels · Ctrl Z undoes a gesture
-              </span>
-            </div>
-            <div className="flex items-center gap-1.5 text-[11px] text-slate-400">
-              <span>{coachCollapsed ? 'Expand prompts' : 'Hide'}</span>
-              {coachCollapsed ? (
-                <ChevronDown className="w-3.5 h-3.5" />
-              ) : (
-                <ChevronUp className="w-3.5 h-3.5" />
-              )}
-            </div>
-          </div>
-
-          {!coachCollapsed && (
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5 mt-2 pt-2 border-t border-slate-800 text-[11.5px] leading-snug">
-              <div
-                className={`rounded-lg px-2.5 py-1.5 border transition-colors ${
-                  completedGestures.squeeze
-                    ? 'bg-emerald-950/50 border-emerald-700/60 text-emerald-100'
-                    : 'bg-slate-800/70 border-slate-700/70 text-slate-200'
-                }`}
-              >
-                <span className="font-bold text-amber-300 mr-1">Try 1:</span>
-                  Drag a <code className="px-1 rounded bg-slate-700 text-white">||</code> divider to squeeze prose, then push a soft idea onto the shelf. Pull back to restore it before release.
-              </div>
-              <div
-                className={`rounded-lg px-2.5 py-1.5 border transition-colors ${
-                  completedGestures.displaceOrTail
-                    ? 'bg-emerald-950/50 border-emerald-700/60 text-emerald-100'
-                    : 'bg-slate-800/70 border-slate-700/70 text-slate-200'
-                }`}
-              >
-                <span className="font-bold text-sky-300 mr-1">Try 2:</span>
-                  Drop an idea inside a section to add it. Drop on a purple + to create a section at that position.
-              </div>
-              <div
-                className={`rounded-lg px-2.5 py-1.5 border transition-colors ${
-                  completedGestures.hoverGhost
-                    ? 'bg-emerald-950/50 border-emerald-700/60 text-emerald-100'
-                    : 'bg-slate-800/70 border-slate-700/70 text-slate-200'
-                }`}
-              >
-                <span className="font-bold text-emerald-300 mr-1">Try 3:</span>
-                  Select words in the manuscript to protect their wording or meaning. Use the cards to move ideas.
-              </div>
-            </div>
-          )}
-        </div>
-      </div>
-
-      <main inert={!!sectionPreview?.membershipChanged && lunaStatus.state==='working'} className="max-w-6xl w-full mx-auto px-5 py-3.5 flex-1 flex flex-col gap-3.5">
+      <main className="max-w-6xl w-full mx-auto px-5 py-3.5 flex-1 flex flex-col gap-3.5">
+        {session.notices?.length>0&&<p role="status" className="ms-notice">{session.notices.join(' ')}</p>}
+        {storageError&&<p role="alert" className="ms-notice">Could not save this edit. {storageError}</p>}
         <section
           ref={shelfZoneRef}
           className={`rounded-2xl border-2 border-dashed transition-all duration-150 px-4 py-3 ${
@@ -1045,15 +1063,16 @@ export default function App({session}) {
               const estWords = shelfWording(blk).words;
               const isHovered = hoveredBlockId === id;
               const isBeingDragged = blockDrag?.active && blockDrag.blockId === id;
+              const origin = shelfOrigin(blk, sections);
               const originTheme = blk.lastSectionKey ? SECTION_THEMES[blk.lastSectionKey] : null;
 
               return (
-                <div
-                  key={id}
+                <button
+                  type="button" key={id}
                   ref={(el) => {
                     blockDomRefs.current[id] = el;
                   }}
-                  data-idea={id} {...access(id,true)}
+                  data-idea={id} data-solid={!!blk.solid} {...access(id,true)}
                   onPointerDown={(e) => startBlockPointerGesture(e, id, 'shelf', null)}
                   onMouseEnter={() => handleHoverBlock(id, true)}
                   onMouseLeave={() => handleHoverBlock(null, false)}
@@ -1066,7 +1085,8 @@ export default function App({session}) {
                   }`}
                 >
                   <span
-                    className={`w-2 h-2 rounded-full shrink-0 ${
+                    title={blk.solid?'Solid Core — immune to automatic squeeze-out':undefined}
+                    className={blk.solid?'w-2 h-2 rotate-45 bg-amber-400 shrink-0':`w-2 h-2 rounded-full shrink-0 ${
                       originTheme ? originTheme.accentDot : 'bg-slate-400'
                     }`}
                   />
@@ -1074,12 +1094,12 @@ export default function App({session}) {
                   <span className="text-[10.5px] font-semibold tabular-nums text-slate-400 bg-slate-100 px-1.5 py-0.2 rounded">
                     ~{estWords}w
                   </span>
-                  {originTheme && !blk.unplacedNote && (
+                  {origin && (
                     <span className="text-[10px] font-semibold text-amber-700 bg-amber-50 border border-amber-200 px-1.5 py-0.2 rounded">
-                      popped from {sections.find(s=>s.id===blk.squeezedFrom?.sectionId)?.title||originTheme.defaultTitle}
+                      {origin.kind==='manual'?'Moved from':origin.kind==='squeeze'?'Squeezed out of':'Displaced from'} {origin.title}
                     </span>
                   )}
-                </div>
+                </button>
               );
             })}
 
@@ -1095,14 +1115,14 @@ export default function App({session}) {
           </div>
         </section>
 
-        <section className="bg-white rounded-2xl border border-slate-200/95 px-4 pt-3.5 pb-4 shadow-xs">
+        <section className="relative bg-white rounded-2xl border border-slate-200/95 px-4 pt-3.5 pb-4 shadow-xs">
           <div className="flex flex-wrap items-center justify-between gap-3 mb-3">
             <div className="flex items-center gap-2">
               <span className="text-[11px] font-bold uppercase tracking-wider text-slate-600">
                 Solid-Fluid Stacked Bar
               </span>
               <span className="text-[11px] text-slate-400 hidden sm:inline">
-                · Drag <code className="font-mono text-slate-600">||</code> handles to squeeze liquid prose · Drag pebbles across sections or out to shelf
+                · Drag headings to reorder sections · Drag dividers to resize · Drag cards to move ideas
               </span>
             </div>
 
@@ -1116,22 +1136,19 @@ export default function App({session}) {
                 <span className="w-3 h-3 rounded bg-slate-900 border-2 border-amber-400 inline-block shadow-2xs" />
                 <span className="font-medium text-slate-700">Solid Core (anchored)</span>
               </span>
-              <button type="button" aria-expanded={orderOpen} aria-controls="section-order" onClick={()=>setOrderOpen(v=>!v)}
-                className="px-2 py-1 rounded border border-slate-300 text-slate-700 bg-white">Section order</button>
+              {hydratedSections.some(sec=>segmentPixels(sec)<24)&&
+                <select aria-label="Find a narrow section" value="" data-section-inspect=""
+                  className="px-2 py-1 rounded border border-slate-300 text-slate-700 bg-white"
+                  onChange={e=>openSectionDetail(e.currentTarget.value,e.currentTarget)}>
+                  <option value="" disabled>Find a narrow section…</option>
+                  {hydratedSections.filter(sec=>segmentPixels(sec)<24).map(sec=><option key={sec.id} value={sec.id}>{sec.title}</option>)}
+                </select>}
             </div>
           </div>
 
-          {orderOpen && <ol id="section-order" className="section-order" aria-label="Section order">
-            {sections.map((sec,i)=><li key={sec.id}>
-              <span>{i+1}. {sec.title}</span>
-              <button type="button" disabled={i===0} aria-label={'Move '+sec.title+' earlier'}
-                title="Move earlier" onClick={()=>reorderSection(sec.id,-1)}>↑</button>
-              <button type="button" disabled={i===sections.length-1} aria-label={'Move '+sec.title+' later'}
-                title="Move later" onClick={()=>reorderSection(sec.id,1)}>↓</button>
-            </li>)}
-          </ol>}
           <span className="budget-grip-hint">{limitPreview?'Drag the line · release to set the limit · Esc to cancel':'Word limit · click the flag to type or hold it to drag'}</span>
-          <div className="instrument"><div data-budget-scale={scaleMaxWords} className="relative pb-1 select-none">
+          <div className="instrument"><div data-budget-scale={scaleMaxWords} className="relative pb-1 select-none"
+            style={{'--comparison-height':barFeedback.height+'px'} as React.CSSProperties}>
             <div data-budget-marker="on-scale" style={{left:limitLeftPct+'%', '--flag-ink':isWithinLimit?'#08744e':'#c52a4c'} as React.CSSProperties}>
               <div style={{position:'absolute',width:0,height:'100%',top:0,
                 '--flag-shift':limitLeftPct<12?'0%':limitLeftPct>88?'-100%':'-50%'} as React.CSSProperties}>
@@ -1142,28 +1159,29 @@ export default function App({session}) {
 
             {/* Main Proportional Bar Track */}
             <div
-              data-track="" data-small-only={narrowSections.length===hydratedSections.length} ref={barTrackRef}
+              data-track="" data-small-only={hydratedSections.every(sec=>segmentPixels(sec)<48)} ref={barTrackRef}
+              data-ordering={sectionDrag ? true : undefined}
               className="relative min-h-[126px] w-full rounded-xl bg-slate-100/90 border border-slate-300 flex items-stretch overflow-visible"
             >
+              <BarResizeGuides guides={barFeedback.guides}/>
               {/* Over-Budget Warning Zone beyond 180w */}
               <div
                 className="absolute top-0 bottom-0 right-0 overbudget-hatch rounded-r-xl pointer-events-none flex items-end justify-end p-2"
                 style={{ left: `${limitLeftPct}%` }}
-              >
-                {!isWithinLimit && (
-                  <span className="text-[10px] font-bold uppercase tracking-wider text-rose-600/80 bg-white/80 px-1.5 py-0.5 rounded">
-                    Over-budget zone (+{totalActualWords - visibleLimit}w)
-                  </span>
-                )}
-              </div>
+              />
 
               {/* Active Colored Section Containers */}
               {hydratedSections.map((sec, secIdx) => {
                 const theme = SECTION_THEMES[sec.themeKey] || SECTION_THEMES.impact;
                 const hyd = sec.hydration;
-                const displaySpanWords =
-                  sectionPreview?.inputSection.id===sec.id?sectionPreview.wanted:hyd.actualWords;
-              const widthPct = (displaySpanWords / scaleMaxWords) * 100;
+                const displaySpanWords=spanWords(sec);
+                const rewrite=rewriteStatuses.find(status=>status.sectionId===sec.id);
+                const widthPct=displaySpanWords/scaleMaxWords*100;
+                const tiny=segmentPixels(sec)<48;
+                const headingProps={id:sec.id,title:(secIdx+1)+': '+sec.title,tiny,expanded:detailId===sec.id,
+                  onOpen:(opener:HTMLButtonElement)=>detailId===sec.id?closeSectionDetail():openSectionDetail(sec.id,opener),
+                  onStep:(delta:number)=>stepSection(sec.id,delta),onPreview:setSectionDrag,
+                  onMove:(targetId:string,side:'before'|'after')=>reorderSection(sec.id,targetId,side)};
 
                 const bounds=dividerBounds(sec,sectionPreview?.draft||current);
                 const compression=bounds.sourceWords?displaySpanWords/bounds.sourceWords:1;
@@ -1187,7 +1205,10 @@ export default function App({session}) {
                       <span>+</span>
                     </span>
                   </span>}
-                  <div data-segment={sec.id} data-compact={narrowSections.some(s=>s.id===sec.id)} data-index={secIdx+1} title={sec.title+' · '+hyd.actualWords+' words'}
+                  <div data-segment={sec.id} data-tiny={tiny} data-compact={segmentPixels(sec)<130} title={sec.title+' · '+hyd.actualWords+' words'}
+                    data-rewrite-state={dividerDrag?.secId===sec.id?'preview':rewrite?.state}
+                    data-order-source={sectionDrag?.id===sec.id || undefined}
+                    data-order-target={sectionDrag?.destination?.id===sec.id?sectionDrag.destination.side:undefined}
                     ref={(el) => {
                       sectionDomRefs.current[sec.id] = el;
                     }}
@@ -1219,21 +1240,22 @@ export default function App({session}) {
                       }}
                     />
 
+                    {tiny&&<SectionHeading {...headingProps}><span>{secIdx+1}. {sec.title}</span></SectionHeading>}
                     {/* Section Header Strip inside the Liquid Container */}
-                    <div className="relative z-10 flex items-center justify-between gap-1 mb-1.5 pointer-events-none">
-                    <div className="segment-title flex items-center gap-1.5 min-w-0">
-                        <span className={`w-2 h-2 rounded-full shrink-0 ${theme.accentDot}`} />
+                    <div className="segment-summary relative z-10 flex items-center justify-between gap-1 mb-1.5 pointer-events-none">
+                    {!tiny&&<SectionHeading {...headingProps}>
+                        <GripVertical aria-hidden="true" className={`w-3 h-3 shrink-0 ${theme.headerText}`} />
                         <span className={`text-xs font-bold truncate ${theme.headerText}`}>
-                          {secIdx + 1}. {sec.title}
+                          <span className="section-index">{secIdx + 1}. </span>{sec.title}
                         </span>
-                      </div>
+                      </SectionHeading>}
                       <span className="text-[11px] font-extrabold tabular-nums text-slate-800 bg-white/75 px-1.5 py-0.2 rounded shadow-2xs shrink-0">
                         {displaySpanWords}w{dividerDrag?.secId===sec.id?' target':''}
                       </span>
                     </div>
 
                     {/* Buoyant Soft Pebbles & Heavy Solid Core Blocks Sitting Inside the Liquid */}
-                    <div className="relative z-10 flex flex-wrap content-start gap-1.5 my-auto py-0.5">
+                    <div className="segment-cards relative z-10 flex flex-wrap content-start gap-1.5 my-auto py-0.5">
                       {sec.blockIds.map((blkId) => {
                         const blk = catalog[blkId];
                         if (!blk) return null;
@@ -1244,13 +1266,10 @@ export default function App({session}) {
 
                         return (
                           <div
-                          key={blkId} data-idea={blkId} {...access(blkId,false)}
+                          key={blkId} data-idea={blkId} data-solid={!!blk.solid}
                             ref={(el) => {
                               blockDomRefs.current[blkId] = el;
                             }}
-                            onPointerDown={(e) =>
-                              startBlockPointerGesture(e, blkId, 'bar', sec.id)
-                            }
                             onMouseEnter={() => handleHoverBlock(blkId, false)}
                             onMouseLeave={() => handleHoverBlock(null, false)}
                             className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11.5px] leading-tight cursor-grab active:cursor-grabbing transition-all max-w-full ${
@@ -1258,7 +1277,7 @@ export default function App({session}) {
                             } ${
                               isDragged
                                 ? 'opacity-25 scale-95'
-                                : isProtected(blk)
+                                : blk.solid
                                 ? // SOLID CORE VISUAL TEXTURE: Heavy slate stone + bold amber rim
                                   `bg-slate-900 text-white border-2 border-amber-300 shadow-sm font-semibold ${
                                     isHovered ? 'scale-[1.03] ring-2 ring-slate-900/30' : ''
@@ -1271,20 +1290,19 @@ export default function App({session}) {
                                   }`
                             }`}
                           >
-                            {isProtected(blk) && (
-                              <span
-                                className="w-2 h-2 rotate-45 bg-amber-300 shrink-0 inline-block"
-                                title="Solid Core — immune to automatic squeeze-out"
-                              />
-                            )}
+                            {coreControl(blkId,!!sec.locked)}
+                            <button type="button" className="card-sentence-link" {...access(blkId,false)}
+                              onPointerDown={e=>startBlockPointerGesture(e,blkId,'bar',sec.id)}>
+                            {!blk.solid&&hasRequirements(blk)&&<span title="Wording protection" aria-label="Wording protection">§</span>}
                             <span className="truncate">{blk.label}</span>
                             <span
-                              className={`text-[10px] tabular-nums shrink-0 ${
-                                isProtected(blk) ? 'text-amber-200 font-bold' : 'text-slate-500'
+                              className={`card-word-count text-[10px] tabular-nums shrink-0 ${
+                                blk.solid ? 'text-amber-200 font-bold' : 'text-slate-500'
                               }`}
                             >
                               {sentenceWords}w
                             </span>
+                            </button>
                           </div>
                         );
                       })}
@@ -1298,7 +1316,7 @@ export default function App({session}) {
                         </span>
                       ) : (
                         <span className="text-slate-600/90 font-medium">
-                        {hyd.liquidWords>0?'Can shorten by '+hyd.liquidWords+'w':densityLabel(displaySpanWords,bounds.sourceWords)}
+                        {hyd.liquidWords>0?'Saved versions: up to −'+hyd.liquidWords+'w':densityLabel(displaySpanWords,bounds.sourceWords)}
                         </span>
                       )}
                       {hyd.solidFloorWords > 0 && (
@@ -1331,19 +1349,14 @@ export default function App({session}) {
 
               {/* RIGHT DASHED DROP-TAIL ZONE: "+ New section at end" */}
               <div
-                ref={dropTailRef} data-tail=""
+                ref={dropTailRef} data-tail="" title="Drop a card here to create a new section"
                 className={`flex-1 min-w-0 overflow-hidden rounded-r-xl border-2 border-dashed ml-1 p-2 flex flex-col items-center justify-center text-center transition-all ${
                   blockDrag?.active && blockDrag.hoverTarget?.type === 'tail'
                     ? 'border-rose-500 bg-rose-50/90 text-rose-900 scale-[1.01] shadow-inner'
                     : 'border-slate-300/85 bg-white/55 text-slate-400'
                 }`}
               >
-                <span className="text-[11px] font-semibold leading-tight max-w-[130px]">
-                  Drop any block here to form a new section
-                </span>
-                <span className="text-[10px] opacity-80 mt-0.5">
-                  {hydratedSections.length + 1}. {pickNextSectionSpec(sections).title}
-                </span>
+                <span className="text-[11px] font-semibold leading-tight">＋<span className="tail-label"> New section</span></span>
               </div>
             </div>
 
@@ -1362,75 +1375,48 @@ export default function App({session}) {
                   </span>
                 ))}
             </div>
-          </div></div>
-          {narrowSections.length>0 && <div className="slim-sections" aria-label="Section details">
-            {narrowSections.map(sec=>{
+          {sectionDetails&&(()=>{
+              const sec=sectionDetails;
               const theme=SECTION_THEMES[sec.themeKey]||SECTION_THEMES.impact;
               const bounds=dividerBounds(sec,sectionPreview?.draft||current);
               const target=livePreview?.scope==='section'&&livePreview.id===sec.id?livePreview.targetWords:null;
-              return <div key={sec.id} data-slim-section={sec.id} className="slim-section"
-                 style={{borderColor:theme.borderColor,background:theme.liquidBg}}
-                 ref={el=>{if(el)detailRefs.current[sec.id]=el;else delete detailRefs.current[sec.id]}}>
+              const index=hydratedSections.indexOf(sec);
+              const center=hydratedSections.slice(0,index).reduce((sum,s)=>sum+segmentPixels(s),segmentPixels(sec)/2);
+              const width=Math.min(axisWidth,290),left=Math.max(0,Math.min(center-width/2,axisWidth-width));
+              return <div data-slim-section={sec.id} className="slim-section" role="region" aria-label={sec.title+' details'}
+                 style={{left,width,'--pointer-left':Math.max(8,Math.min(center-left,width-8))+'px','--section-color':theme.borderColor} as React.CSSProperties}
+                 ref={detailPanel} tabIndex={-1} onKeyDown={e=>{
+                   if(e.key==='Escape'&&!dividerDrag&&!blockDrag){e.preventDefault();e.stopPropagation();closeSectionDetail()}
+                 }}>
                 {blockDrag?.active&&<span data-detail-gap="" title={'Insert before '+sec.title}>＋</span>}
-                <strong>{sections.findIndex(s=>s.id===sec.id)+1}. {sec.title} · {target??sec.hydration.actualWords}w{target!==null?' target':''} · {densityLabel(target??sec.hydration.actualWords,bounds.sourceWords)}</strong>
-                {sec.blockIds.map(id=><button key={id} data-slim-idea={id} data-protected={isProtected(catalog[id])}
-                  {...access(id,false)} onPointerDown={e=>startBlockPointerGesture(e,id,'bar',sec.id)}
-                  onMouseEnter={()=>handleHoverBlock(id,false)} onMouseLeave={()=>handleHoverBlock(null,false)}>
-                  {catalog[id].label} · {countWords(sec.hydration.sentencesById[id])}w</button>)}
+                <div className="detail-heading"><strong>{index+1}. {sec.title} · {target??sec.hydration.actualWords}w{target!==null?' target':''}</strong>
+                  <button type="button" onClick={closeSectionDetail} aria-label="Close section details">×</button></div>
+                <div className="section-moves">
+                  <button type="button" disabled={index===0} aria-label={'Move '+sec.title+' earlier'}
+                    onClick={()=>stepSection(sec.id,-1)}>← Earlier</button>
+                  <button type="button" disabled={index===hydratedSections.length-1} aria-label={'Move '+sec.title+' later'}
+                    onClick={()=>stepSection(sec.id,1)}>Later →</button>
+                </div>
+                {segmentPixels(sec)<48&&<>{sec.blockIds.map(id=><div key={id} className="detail-card">
+                  {coreControl(id,!!sec.locked)}
+                  <button type="button" data-slim-idea={id} data-protected={!!catalog[id].solid}
+                    {...access(id,false)} onPointerDown={e=>startBlockPointerGesture(e,id,'bar',sec.id)}
+                    onMouseEnter={()=>handleHoverBlock(id,false)} onMouseLeave={()=>handleHoverBlock(null,false)}>
+                    {catalog[id].label} · {countWords(sec.hydration.sentencesById[id])}w</button>
+                </div>)}
+                <span className="detail-density">{densityLabel(target??sec.hydration.actualWords,bounds.sourceWords)}</span>
                 <span className="slim-grip" data-slim-grip="" tabIndex={0} role="slider" aria-label={sec.title+' detail length'}
                   aria-valuemin={bounds.min} aria-valuemax={bounds.max} aria-valuenow={target??sec.hydration.actualWords} aria-disabled={bounds.min===bounds.max}
                   onPointerDown={e=>startDividerDrag(e,sec)} onKeyDown={e=>step(e,sec)}
-                  title={'Drag to resize '+sec.title+' · ← → to fine-tune'}>↔</span>
-              </div>
-            })}
-          </div>}
-          <div className="readout" role="status" aria-live="polite">
-            {dividerDrag&&livePreview?.scope==='section' ? <><b>{guide?.title} · {dividerDrag.startBudget} → {livePreview.targetWords} words</b> · {sectionPreview?.density} · {sectionPreview?.hint} · {connection.endsWith(' · ready')?'Release to rewrite':'Release to apply local wording'} · Esc cancels</>
-              : blockDrag?.active ? preview ? <><b>Release · {preview.label}</b> · {total(preview.draft)}w ({deltaLabel(total(preview.draft)-totalActualWords)}){moveSummary(preview)}{omitted(current,preview.draft)} · Esc to cancel</> : 'Drop on a purple + for a new section, inside a section to add the idea, or on the shelf.'
-
-              : physicsWhisper && !inspect ? <b>{physicsWhisper.text}</b> : guide && !inspect ? <><b>{guide.title}</b> · {guide.hydration.actualWords}w · {hint} · ← → to resize</>
-              : focusId && catalog[focusId] ? <>
-                <b>Information coverage</b> · {catalog[focusId].label} · {focused ? 'In draft':'On shelf'}
-                {focused && hasRequirements(catalog[focusId]) && <span> · Protected · {[
-                  ...factOptions(catalog[focusId]).filter(f=>preservation(catalog[focusId]).facts.includes(f.id)).map(f=>f.label),
-                  ...preservation(catalog[focusId]).phrases.map(q=>'“'+q+'”'),...(preservation(catalog[focusId]).exact?['whole sentence']:[])].join(' / ')}</span>}
-                {focused && !hasRequirements(catalog[focusId]) && (catalog[focusId].sourceText===studySources[focusId]?cues[focusId]||[]:[]).map(cue=>{
-                  const found=line.toLowerCase().includes(cue.toLowerCase());
-                  return <span key={cue} className={found?'text-emerald-800':'text-amber-800'}>　{found?'✓':'−'} {cue}</span>
-                })}
-              </> :
-              <><b>Information coverage</b> · {originalIds.filter(id=>!visibleShelf.includes(id)).length} of {originalIds.length} original ideas in draft　·　Hover over a block to check wording. Click for options.</>}
-            {inspect && !dividerDrag && !blockDrag && catalog[inspect] && (()=>{
-              const id=inspect,b=catalog[id],owner=hydratedSections.find(s=>s.blockIds.includes(id));
-              const go=target=>commitDrop(current,dropPlan(current,{blockId:id,fromSectionId:owner?.id,originZone:owner?'bar':'shelf'},target,0,'sec-'+secIdCounterRef.current++));
-              return <div className="pt-2">
-
-                <PreservationEditor key={id} block={b} themeKey={owner?.themeKey||b.lastSectionKey} position={owner?owner.blockIds.indexOf(id):0}
-                  sentence={owner?.hydration.sentencesById[id]||shelfWording(b).text}
-                  onSave={next=>{remember(current);applyDraft({...current,catalog:{...catalog,[id]:next}})}}/>
-                {owner&&<div style={{marginBottom:8}}><button type="button" style={{marginRight:6}} onClick={()=>{openSentenceResize(id);requestAnimationFrame(()=>sentenceHandleRefs.current[id]?.scrollIntoView({block:'center',behavior:'instant'}))}}>↔ Resize sentence</button><button type="button" disabled={!!preservation(b).exact} title={preservation(b).exact?'Unlock the whole sentence to add a wording':'Extend the available range with your own detail'} onClick={()=>setExpandBlock(id)}>＋ Add a longer wording</button></div>}
-
-                <div className="flex flex-wrap gap-2 items-center">
-                  {owner&&!hasRequirements(b)&&<button onClick={()=>{remember(current);applyDraft({...current,catalog:{...catalog,[id]:{...b,solid:!b.solid}}});showWhisper(b.solid?'Soft again':'Idea protected · wording can still shorten');setInspect(null)}}>{b.solid?'Unpin idea':'Protect idea'}</button>}
-                  <select aria-label="Move idea" disabled={!!owner?.locked} value="" onChange={e=>{
-                    const v=e.target.value;
-                    if(v.startsWith('before:')) go({type:'gap',beforeId:v.slice(7)});
-                    else if(v) go(v==='tail'||v==='shelf'?{type:v}:{type:'section',sectionId:v});
-                  }}>
-
-                    <option value="">Move to…</option>
-                    {sections.filter(s=>s.id!==owner?.id).map(s=><option key={s.id} value={s.id}>{s.title}</option>)}
-                    {owner&&sections.flatMap(s=>s.blockIds).length>1&&<option value="shelf">Shelf</option>}
-                    <optgroup label="Create a new section">
-                      {sections.map(s=><option key={s.id} value={'before:'+s.id}>New section before {s.title}</option>)}
-                      <option value="tail">New section at end</option>
-                    </optgroup>
-                  </select>
-                  <span>{owner?(hasRequirements(b)?'Checked requirements protect this idea.':b.solid?'Protected from automatic removal. Wording can shorten.':'Soft ideas can move to the shelf.'):'Outside the word count.'}</span>
-                  <button className="ml-auto" onClick={()=>setInspect(null)}>Close</button>
-                </div>
+                  title={'Drag to resize '+sec.title+' · ← → to fine-tune'}>↔ Resize</span></>}
               </div>
             })()}
+          </div></div>
+          <div className="readout" role="status" aria-live="polite">
+            {dividerDrag&&livePreview?.scope==='section' ? <><b>{sectionPreview?.density}</b> · {sectionPreview?.hint} · {connection.endsWith(' · ready')?'Release to rewrite':'Release to apply local wording'}</>
+              : blockDrag?.active ? preview ? <><b>Release · {preview.label}</b> · {total(preview.draft)}w ({deltaLabel(total(preview.draft)-totalActualWords)}){moveSummary(preview)}{omitted(current,preview.draft)} · Esc to cancel</> : 'Drop on a purple + for a new section, inside a section to add the idea, or on the shelf.'
+
+              : physicsWhisper ? <b>{physicsWhisper.text}</b> : guide && !rewriteStatuses.some(s=>s.sectionId===guide.id) ? <><b>{guide.title}</b> · {hint} · ← → to resize</> : null}
           </div>
         </section>
 
@@ -1451,7 +1437,8 @@ export default function App({session}) {
             </div>
           </div>
 
-          <ManuscriptSelection base={current} onSave={draft=>{remember(current);applyDraft(draft)}} onResize={openSentenceResize}/>
+          <span className="sr-only" role="status">{protectionNotice}</span>
+          <ManuscriptSelection base={current} onSave={(draft,message)=>{remember(current);if(applyDraft(draft))setProtectionNotice(message)}} onResize={openSentenceResize}/>
           {/* Clean Scholarly Abstract Divided Softly by Section */}
           <div className="space-y-4">
             {hydratedSections.map((sec, secIdx) => {
@@ -1460,23 +1447,27 @@ export default function App({session}) {
 
               // Check if user is hovering a Shelf block that popped out from THIS section!
               const showSectionGhostHere =
-                hoveredShelfBlock && hoveredShelfBlock.lastSectionKey === sec.themeKey;
+                hoveredOrigin?.sectionId === sec.id;
+              const previewing=livePreview && (livePreview.scope==='section'?livePreview.id===sec.id:sec.blockIds.includes(livePreview.id));
+              const status=previewing?null:rewriteStatuses.find(row=>row.sectionId===sec.id);
 
               return (
                 <div
                   key={sec.id}
+                  data-manuscript-section={sec.id}
                   className={`pl-3.5 border-l-3 ${theme.marginRule} transition-colors`}
                 >
                   <div className="flex items-center gap-2 mb-1 select-none">
                     <span className={`text-[11px] font-bold uppercase tracking-wide ${theme.headerText}`}>
                       {secIdx + 1}. {sec.title}
                     </span>
-                    <span className="text-[10.5px] text-slate-400 tabular-nums">
-                      ({hyd.actualWords}w · {sectionPreview?.inputSection.id===sec.id?sectionPreview.density+' · '+sectionPreview.wanted+'w target':densityLabel(hyd.actualWords,liveSectionBounds(sec,visibleCatalog).sourceWords)})
+                    <span className="text-[10.5px] text-slate-400 tabular-nums" data-prose-feedback={previewing?'preview':undefined} data-for-section={sec.id}>
+                      {previewing?'Preview · target '+livePreview.targetWords+'w'+(livePreview.scope==='sentence'?' in sentence':''):
+                        hyd.actualWords+'w · '+densityLabel(hyd.actualWords,liveSectionBounds(sec,visibleCatalog).sourceWords)}
                     </span>
                   </div>
 
-                  <p
+                  <div
                     className="text-[15px] leading-[1.75] text-slate-800"
                     style={{ fontFamily: "Georgia, 'Times New Roman', serif" }}
                   >
@@ -1484,6 +1475,9 @@ export default function App({session}) {
                       const blk = catalog[blkId];
                       if (!blk) return null;
                       const sentence = hyd.sentencesById[blkId];
+                      const hint=sentenceHints.get(blkId);
+                      const pendingWords=status?.state==='working'?status.pendingWords?.[blkId]:undefined;
+                      const changed=status?.state==='done'?status.lines.find(row=>row.id===blkId&&row.after===sentence&&row.before!==sentence):undefined;
                       const isHovered = hoveredBlockId === blkId;
                       const isDimmed =
                         hoveredBlockId &&
@@ -1491,9 +1485,12 @@ export default function App({session}) {
                         hoveredBlockId !== blkId;
 
                       return (
-                        <span key={blkId} className="sentence-with-handle">
+                        <React.Fragment key={blkId}><span className="sentence-with-handle">
                         <span
-                        data-sentence={blkId} data-preview-wording={sentencePreview&&livePreview?.id===blkId?true:undefined} data-verbatim={preservation(blk).exact ? true : undefined} data-resize-active={resizeId===blkId||undefined}
+                        data-sentence={blkId} ref={el=>{sentenceRefs.current[blkId]=el}}
+                        data-wording-updated={!!changed||undefined}
+                        data-located={locatedId===blkId||undefined} onBlur={()=>setLocatedId(id=>id===blkId?null:id)}
+                        data-preview-wording={sentencePreview&&livePreview?.id===blkId?true:undefined} data-verbatim={preservation(blk).exact ? true : undefined} data-resize-active={resizeId===blkId||undefined}
                           tabIndex={0} aria-keyshortcuts="Shift+F10"
                           onKeyDown={e=>{
                             if(e.shiftKey && ['ArrowRight','ArrowLeft'].includes(e.key)){
@@ -1516,21 +1513,25 @@ export default function App({session}) {
                               : ''
                           } ${isDimmed ? 'opacity-45' : ''}`}
                         >
-                          <HighlightedWording text={sentence} phrases={preservation(blk).phrases}/>
-                        </span><button type="button" className="sentence-handle" data-sentence-handle={blkId} disabled={!!sec.locked}
+                          <HighlightedWording text={sentence} phrases={preservation(blk).phrases} previousText={hint?.before??changed?.before} committed={!!changed}/>
+                        </span>{pendingWords!==undefined
+                          ? <SentenceLengthHint pending delta={pendingWords===null?0:pendingWords-countWords(sentence)}/>
+                          : hint?.delta&&<SentenceLengthHint delta={hint.delta}/>}<button type="button" className="sentence-handle" data-sentence-handle={blkId} disabled={!!sec.locked}
                           ref={el=>{sentenceHandleRefs.current[blkId]=el}}
                           aria-label={'Resize sentence · '+blk.label} aria-keyshortcuts="ArrowUp"
                           title="Drag sideways to resize. Pull up or press ↑ to anchor this idea. Click for length controls."
-                          onKeyDown={e=>{if(e.key==='ArrowUp'){e.preventDefault();if(!e.repeat)anchorSentence(blkId)}}}
+                          onKeyDown={e=>{if(e.key==='ArrowUp'){e.preventDefault();if(!e.repeat)setAnchor(blkId,true)}}}
                           onPointerDown={e=>startSentenceGesture(e,blkId,'handle')} onPointerMove={dragSentenceHandle}
                           onPointerUp={e=>endSentenceGesture(false,e.pointerId)} onPointerCancel={e=>endSentenceGesture(true,e.pointerId)}
                           onLostPointerCapture={e=>endSentenceGesture(true,e.pointerId)}
                           onClick={e=>{if(e.detail===0||!suppressSentenceClick.current)openSentenceResize(blkId)}}/>
                         {anchorPreview?.id===blkId&&<span role="status" className="inline-block rounded bg-slate-900 px-2 py-0.5 font-sans text-xs text-white">
-                          {isProtected(blk)?'Already anchored':anchorPreview.ready?'↑ Release to anchor':'↑ Pull farther to anchor'}
-                        </span>}<SentenceProtections block={blk} onRelease={next=>{
-                            remember(current);applyDraft(sentencePatch(current,sec,blkId,{...blk,protection:next},sentence));openSentenceResize(blkId);
+                          {blk.solid?'Already anchored':anchorPreview.ready?'↑ Release to anchor':'↑ Pull farther to anchor'}
+                        </span>}<SentenceProtections block={blk} readOnly={!!sec.locked} onRelease={next=>{
+                            remember(current);applyDraft(sentencePatch(current,sec,blkId,{...blk,protection:next},sentence));
                           }}/>{' '}</span>
+                        {resizeId===blkId&&sentenceControls(sec)}
+                        </React.Fragment>
                       );
                     })}
 
@@ -1542,18 +1543,15 @@ export default function App({session}) {
                         [Excluded on Shelf: “{shelfWording(hoveredShelfBlock).text}”]
                       </span>
                     )}
-                  </p>
-                  {sentenceControls(sec)}
+                  </div>
+                  <RewriteFeedback statuses={status?[status]:[]} cancel={cancelLuna} dismiss={dismissRewrite}/>
                 </div>
               );
             })}
 
             {/* Translucent Ghost Callout for Unplaced Notes (or popped blocks whose old section dissolved) */}
             {hoveredShelfBlock &&
-              (!hoveredShelfBlock.lastSectionKey ||
-                !hydratedSections.some(
-                  (s) => s.themeKey === hoveredShelfBlock.lastSectionKey
-                )) && (
+              !hydratedSections.some(s=>s.id===hoveredOrigin?.sectionId) && (
                 <div className="pl-3.5 border-l-3 border-dashed border-slate-400 py-1">
                   <div className="text-[11px] font-bold uppercase tracking-wide text-slate-500 mb-0.5 font-sans">
                     Ghost Preview · Currently Sitting on Scratchpad Shelf
@@ -1573,6 +1571,24 @@ export default function App({session}) {
         </section>
       </main>
 
+      {inspect && catalog[inspect.id] && <CardMoveMenu block={catalog[inspect.id]} opener={inspect.opener} sections={sections}
+        close={()=>setInspect(null)} move={(target,owner)=>{
+          const base=latestStateRef.current;
+          const plan=dropPlan(base,{blockId:inspect.id,fromSectionId:owner?.id,originZone:owner?'bar':'shelf'},target,0,'sec-'+secIdCounterRef.current);
+          if(!plan){showWhisper('This idea cannot move to that destination.');return}
+          if(target.type==='tail'||target.type==='gap')secIdCounterRef.current++;
+          commitDrop(base,plan);
+          const movedId=inspect.id;
+          requestAnimationFrame(()=>{
+            const card=blockDomRefs.current[movedId] as HTMLElement|undefined;
+            const control=card?.matches('button')?card:card?.querySelector<HTMLButtonElement>('.card-sentence-link');
+            if(control?.getClientRects().length)control.focus();
+            else {
+              const destination=plan.draft.sections.find(s=>s.blockIds.includes(movedId));
+              sectionDomRefs.current[destination?.id]?.querySelector('[data-section-heading]')?.focus();
+            }
+          });
+        }}/>}
       {draggedBlockObj && blockDrag?.active && (
         <div
           style={{
@@ -1580,9 +1596,9 @@ export default function App({session}) {
             top: blockDrag.curY,
             transform: 'translate(-50%, -65%)'
           }}
-          className="fixed z-50 pointer-events-none px-3 py-1.5 rounded-xl bg-slate-900 text-white border-2 border-amber-300 shadow-xl text-xs font-semibold flex items-center gap-2 whitespace-nowrap"
+          className={`fixed z-50 pointer-events-none px-3 py-1.5 rounded-xl shadow-xl text-xs font-semibold flex items-center gap-2 whitespace-nowrap ${draggedBlockObj.solid?'bg-slate-900 text-white border-2 border-amber-300':'bg-white text-slate-800 border border-dashed border-slate-400'}`}
         >
-          <span className="w-2 h-2 rotate-45 bg-amber-300 inline-block" />
+          {draggedBlockObj.solid&&<span className="w-2 h-2 rotate-45 bg-amber-300 inline-block" />}
           <span>{draggedBlockObj.label}</span>
           {blockDrag.originZone === 'manuscript' &&
             blockDrag.startY - blockDrag.curY >= 24 &&

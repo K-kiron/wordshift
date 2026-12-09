@@ -38,7 +38,7 @@ async function documentTool(page, name) {
 
 test('saved length preview and text decisions keep the manuscript in place and restore its state on undo', async t => {
   const { page, url, navigations } = await openWorkspace(t);
-  await page.getByText('Examples', { exact: true }).click();
+  await page.getByText('Document', { exact: true }).click();
   page.once('dialog', prompt => prompt.accept());
   await page.getByRole('button', { name: /MRI grant/ }).click();
   const sentence = page.locator('[data-sentence="grant-delay"]');
@@ -48,6 +48,11 @@ test('saved length preview and text decisions keep the manuscript in place and r
   const fillBefore = await liquidFill.evaluate(el => parseFloat(el.style.width));
   await page.locator('[data-sentence-handle="grant-delay"]').click();
   const editor = page.getByRole('group', { name: 'Adjust one sentence' });
+  const saved = editor.locator('details').filter({ has: page.getByText('Compare saved wordings', { exact: true }) });
+  async function showSaved() {
+    if (!await saved.evaluate(el => el.open)) await saved.locator('summary').click();
+  }
+  await showSaved();
   const stops = editor.getByRole('img', { name: /Saved word lengths/ });
   assert.match(await stops.getAttribute('aria-label'), /4 words available/);
 
@@ -60,16 +65,25 @@ test('saved length preview and text decisions keep the manuscript in place and r
   await editor.locator('[data-sentence-preview="grant-delay"]').getByText('Closest saved wording · 4w').waitFor();
   assert.equal(await sentence.getAttribute('data-preview-wording'), 'true');
   assert.equal(D.count(await sentence.textContent()), 4);
+  assert.equal(await sentence.textContent(), 'Stroke scans face delays.');
+  assert.ok(await sentence.locator('[data-preview-cut]').count()>0);
+  assert.ok((await sentence.locator('[data-preview-add]').allTextContents()).join(' ').includes('scans'));
+  assert.equal(await sentence.evaluate(el=>{
+    const range=document.createRange();range.selectNodeContents(el);return range.toString();
+  }), 'Stroke scans face delays.');
   assert.ok(await liquidFill.evaluate(el => parseFloat(el.style.width)) < fillBefore);
   assert.deepEqual(await readProject(page), base);
   await page.keyboard.press('Escape');
   await page.mouse.up();
   assert.equal(await sentence.textContent(), original);
+  assert.equal(await sentence.locator('[data-preview-cut],[data-preview-add]').count(),0);
   await page.locator('[data-sentence-handle="grant-delay"]').click();
-  await editor.getByRole('button', { name: 'Shortest allowed' }).click();
+  await showSaved();
+  await saved.getByRole('button', { name: 'Use shortest saved wording' }).click();
   assert.equal(D.count(await sentence.textContent()), 4);
   await page.getByRole('button', { name: 'Resize sentence · 3D vision-graph transformer', exact: true }).click();
-  await editor.getByRole('button', { name: 'Shortest allowed' }).click();
+  await showSaved();
+  await saved.getByRole('button', { name: 'Use shortest saved wording' }).click();
 
   const edited = await readProject(page);
   const fragments = D.pending(edited);
@@ -100,9 +114,61 @@ test('saved length preview and text decisions keep the manuscript in place and r
   assert.deepEqual(navigations, [url, url]);
 });
 
+test('section drag shows each saved edit in its sentence and budgets unknown wording only on editable sentences', async t=>{
+  const {page}=await openWorkspace(t);
+  const original=await readProject(page);
+  async function dragTo(target){
+    const grip=page.getByRole('slider',{name:'Background length',exact:true});
+    await grip.hover();
+    const box=await grip.boundingBox(), track=await page.locator('[data-track]').boundingBox();
+    const domain=Number(await page.locator('[data-budget-scale]').getAttribute('data-budget-scale'));
+    const start=Number(await grip.getAttribute('aria-valuenow')),x=box.x+box.width/2,y=box.y+box.height/2;
+    await page.mouse.move(x,y);await page.mouse.down();
+    await page.mouse.move(x+(target-start)*track.width/domain,y,{steps:10});
+    await page.locator('[data-prose-feedback="preview"][data-for-section="sec-1"]').waitFor();
+  }
+  const context=page.locator('[data-sentence="context"]'), screen=page.locator('[data-sentence="screen"]');
+  const shortened=structuredClone(original);
+  const variants={context:'Campus libraries list study rooms by name, even when students prefer rooms near their next class.',
+    screen:'On phones, readers compare room names, floors, and seat counts while remembering previously checked rooms.'};
+  for(const unit of shortened.units){
+    const id=unit.fluid?.id??unit.id;
+    if(variants[id])unit.fluid={...unit.fluid,extraWordings:[variants[id]]};
+  }
+  await page.evaluate(d=>localStorage.setItem('wordshift.workspace.v1',JSON.stringify(d)),shortened);
+  await page.reload();
+  await dragTo(D.count(variants.context)+D.count(variants.screen));
+  for(const [id,line] of [['context',context],['screen',screen]]){
+    assert.equal(await line.textContent(),variants[id]);
+    assert.ok(await line.locator('[data-preview-cut]').count()>0);
+    assert.ok(await line.locator('[data-preview-add]').count()>0);
+  }
+  await page.keyboard.press('Escape');await page.mouse.up();
+  await page.evaluate(d=>localStorage.setItem('wordshift.workspace.v1',JSON.stringify(d)),original);
+  await page.reload();
+  await screen.press('Shift+F10');
+  await page.getByRole('dialog',{name:'Selected text actions'}).getByRole('button',{name:'Lock sentence',exact:true}).click();
+  const protectedProject=await readProject(page),screenText=await screen.textContent();
+  await dragTo(50);
+  await page.locator('[data-sentence="context"] + [data-preview-estimate="8"]').waitFor();
+  assert.equal(await page.locator('[data-preview-estimate]').count(),1);
+  assert.equal(await screen.textContent(),screenText);
+  assert.equal(await page.locator('[data-preview-cut],[data-preview-add]').count(),0);
+  await page.keyboard.press('Escape');await page.mouse.up();
+  assert.deepEqual(await readProject(page),protectedProject);
+  assert.equal(await page.locator('[data-preview-estimate]').count(),0);
+});
+
 test('document import, export and undo share the current manuscript and its project state', async t => {
   const { page, url, navigations } = await openWorkspace(t);
   const original = await readProject(page);
+  const header = page.getByRole('banner');
+  assert.equal(await header.getByRole('button', { name: 'Edit word limit' }).count(), 1);
+  await header.getByText('Document', { exact: true }).click();
+  await header.getByRole('button', { name: 'Editing guide' }).click();
+  await page.getByRole('dialog', { name: 'Editing guide' }).waitFor();
+  await page.keyboard.press('Escape');
+  await page.getByRole('dialog', { name: 'Editing guide' }).waitFor({ state: 'hidden' });
   const importer = await documentTool(page, 'Import');
   const input = importer.getByRole('textbox');
   await input.fill('{"version":');

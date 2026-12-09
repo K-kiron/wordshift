@@ -49,10 +49,10 @@ export function SentenceWordings({ block, themeKey, index, text, target, preview
       <strong>Closest saved wording · {nearest.words}w</strong>
       <p><HighlightedWording text={nearest.text} phrases={rules.phrases} /></p>
     </div>}
-    {all.length > 1 && <>
+    {all.length > 1 && <details className="wording-list"><summary>Compare saved wordings</summary>
       <div className="length-actions">
         <button type="button" disabled={!shortest || shortest.words >= countWords(text)}
-          onClick={() => { if (shortest) onUse(shortest.text); }}>Shortest allowed</button>
+          onClick={() => { if (shortest) onUse(shortest.text); }}>Use shortest saved wording</button>
         <small>{choices.length} of {all.length} saved wordings available</small>
       </div>
       {last > first && <div role="img" aria-label={'Saved word lengths. ' + stops.map(n =>
@@ -64,16 +64,14 @@ export function SentenceWordings({ block, themeKey, index, text, target, preview
         <div className="length-endpoints" aria-hidden="true"><span>{first}w</span>
           <span>● Available　○ Excluded</span><span>{last}w</span></div>
       </div>}
-      <details className="wording-list"><summary>Compare saved wordings</summary>
-        <ul>{all.map(option => <li key={option.text} data-allowed={allowed.has(option.text)}>
+      <ul>{all.map(option => <li key={option.text} data-allowed={allowed.has(option.text)}>
           <strong>{option.words}w</strong>
           <div><small>{option.text === text ? 'Current' : allowed.has(option.text) ? 'Available' : excludedReason(option)}</small>
             <p><HighlightedWording text={option.text} phrases={rules.phrases} /></p>
             {allowed.has(option.text) && option.text !== text &&
               <button type="button" onClick={() => onUse(option.text)}>Use wording</button>}
           </div>
-        </li>)}</ul>
-      </details>
-    </>}
+      </li>)}</ul>
+    </details>}
   </div>;
 }

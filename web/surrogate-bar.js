@@ -90,12 +90,12 @@
     if (shrinking) {
       const min = metrics.working - ordered.reduce((n,c) => n + c.current - c.minimum, 0);
       let remaining = metrics.cards.length;
-      if (desired < min - ejectAt) {
+      if (!fit && desired < min - ejectAt) {
         for (const card of ordered) {
           if (total <= desired || !mayPop(card.unit) || (metrics.keepLast && remaining === 1)) continue;
           const chosen = selected.get(card.unit.id);
           total -= chosen.words;
-          changes.set(card.unit.id, {id:card.unit.id, sectionId:null, level:chosen.level});
+          changes.set(card.unit.id, {id:card.unit.id, sectionId:null, level:chosen.level, shelfKind:'squeeze'});
           remaining--;
         }
       }
@@ -115,8 +115,7 @@
     const from = unit.sectionId;
     if (destination === from) return state;
     if (destination === null) {
-      const shelved = D.applyContent(state, [{id, sectionId:null}]);
-      return unit.solid ? D.updateUnit(shelved,id,{solid:false}) : shelved;
+      return D.applyContent(state, [{id, sectionId:null}]);
     }
     let next = state;
     const forming = destination === 'new';
@@ -129,16 +128,15 @@
     const capacity = words(D.workingText(next,destination));
     next = directEdit(next, [{id, sectionId:destination}]);
     if (from !== null && !forming) return next;
-    next = D.updateUnit(next, id, {solid:true});
     if (forming || !capacity) return next;
-    // Fit the incoming core and its neighbors together, including the incoming
+    // Fit the incoming card and its neighbors together, including the incoming
     // card's shorter valid levels, before displacing a single resident idea.
     let metrics = measure(next, section);
     let compact = metrics.compact;
     const displaced = [];
-    for (const card of metrics.cards.filter(c=>mayPop(c.unit)).sort((a,b)=>rank(a.unit)-rank(b.unit))) {
+    for (const card of metrics.cards.filter(c=>c.unit.id!==id && mayPop(c.unit)).sort((a,b)=>rank(a.unit)-rank(b.unit))) {
       if (compact <= capacity) break;
-      displaced.push({id:card.unit.id, sectionId:null});
+      displaced.push({id:card.unit.id, sectionId:null, shelfKind:'displaced'});
       compact -= card.minimum;
     }
     next = directEdit(next,displaced);
@@ -159,14 +157,28 @@
     const box = id => root.querySelector('[id="' + id + '"]');
     const guide = name => document.getElementById('guide-'+name)?.classList.add('is-done');
 
+    function shelfSource(unit) {
+      if (unit.sectionId) return null;
+      const origin=unit.fluid?.shelfOrigin;
+      const fluidId=origin?.sectionId ?? unit.fluid?.squeezedFrom?.sectionId;
+      if (!fluidId) return null;
+      const sectionId=fluidId.replace(/^sec-/,'section-');
+      const title=getState().sections.find(s=>s.id===sectionId)?.title ?? origin?.title;
+      if (title===undefined) return null;
+      const verb=origin?.kind==='manual' ? 'Moved from' : origin?.kind==='displaced' ? 'Displaced from' : 'Squeezed from';
+      return {sectionId,label:verb+' '+title};
+    }
+
     function pebble(unit, coverage) {
       const range = coverage[unit.id];
       const text = range.text || unit.variants[unit.level];
-      const solid = core(unit);
+      const solid = Boolean(unit.solid);
       const cls = solid ? 'pebble-solid' : unit.priority === 'optional' ? 'pebble-optional' : 'pebble-flexible';
       const icon = exact(unit) ? '▣' : solid ? '◆' : '⠿';
-      const title = (exact(unit) ? 'Wording locked' : solid ? 'Solid core' : 'Soft pebble') + ' · ' + text + '\nF2: inspect wording and move this card.';
-      return `<button type="button" class="surrogate-pebble ${cls} ${touched.has(unit.id) ? 'pebble-popped' : ''}" data-pebble-id="${unit.id}" aria-keyshortcuts="F2" title="${escape(title)}"><span aria-hidden="true">${icon}</span><span class="pebble-label">${escape(label(unit,text))}</span><span class="pebble-words">${words(text)}w</span></button>`;
+      const title = (exact(unit) ? 'Wording locked' : solid ? 'Solid core' : mayPop(unit) ? 'Soft pebble' : 'Protected content') + ' · ' + text + '\nF2: inspect wording and move this card.';
+      const source=shelfSource(unit);
+      const provenance = source ? `<span class="pebble-source">${escape(source.label)}</span>` : '';
+      return `<button type="button" class="surrogate-pebble ${cls} ${touched.has(unit.id) ? 'pebble-popped' : ''}" data-pebble-id="${unit.id}" aria-keyshortcuts="F2" title="${escape(title)}"><span aria-hidden="true">${icon}</span><span class="pebble-label">${escape(label(unit,text))}</span><span class="pebble-words">${words(text)}w</span>${provenance}</button>`;
     }
 
     function scaleFor(counts, budget) {
@@ -253,13 +265,13 @@
       const unit = id && lookup(id);
       highlight?.(unit?.sectionId ? unit : null);
       if (!unit || unit.sectionId) return;
-      const origin = unit.omissions.at(-1);
+      const origin = shelfSource(unit);
       const section = origin && previewRoot.querySelector('[data-preview-section="'+origin.sectionId+'"]');
       const ghost = document.createElement('aside');
       ghost.className = 'surrogate-ghost-callout';
-      const quote = origin?.text || unit.variants[unit.level];
-      ghost.setAttribute('aria-label', origin ? 'Omitted passage' : 'Unplaced shelf idea');
-      ghost.textContent = (origin ? 'On shelf' : 'Unplaced shelf idea') + ' · ' + words(quote) + ' words — ' + quote;
+      const quote = unit.anchor ?? unit.variants[unit.level];
+      ghost.setAttribute('aria-label', origin?.label || 'Shelf idea');
+      ghost.textContent = (origin?.label || 'Shelf idea') + ' · ' + words(quote) + ' words — ' + quote;
       (section || previewRoot).appendChild(ghost);
     }
 
@@ -371,7 +383,7 @@
         const soft = m.cards.filter(c=>mayPop(c.unit)).sort((a,b)=>rank(a.unit)-rank(b.unit))[0];
         if (soft && !(m.keepLast && m.cards.length===1)) {
           touched.add(soft.unit.id);
-          if (perform(s=>move(s,soft.unit.id,null),'Moved the softest remaining block to the shelf.')) guide('squeeze');
+          if (perform(s=>directEdit(s,[{id:soft.unit.id,sectionId:null,shelfKind:'squeeze'}]),'Squeezed the softest remaining block onto the shelf.')) guide('squeeze');
         }
         else notify('Section minimum reached · '+m.working+' words.');
       } else notify('Full saved wording reached.');
@@ -577,12 +589,10 @@
           }
           return;
         }
-        if ((p.source === 'article' && dy <= -28 && !dest) || (dest && dest.id && dest.id === p.unit.sectionId)) {
+        if (p.source === 'article' && dy <= -28 && !dest) {
           if (perform(s=>D.updateUnit(s,p.unit.id,{solid:true}),'Anchored this passage as a solid core.')) guide('inspect');
         } else if (dest && p.unit.sectionId !== dest.id) {
-          let message = 'Anchored the block in its destination.';
-          if (dest.id === null) message = 'Moved the block to the shelf.';
-          else if (p.unit.sectionId !== null && dest.id !== 'new') message = 'Moved the block to its destination.';
+          const message = dest.id === null ? 'Moved the block to the shelf.' : 'Moved the block to its destination.';
           let departing=[];
           if (perform(s=>{
             const next=move(s,p.unit.id,dest.id);

@@ -118,9 +118,15 @@ function createServer({ rootDir = __dirname, providerTimeoutMs = 300000 } = {}) 
           return;
         }
         if (req.method === 'POST' && pathname === '/api/fluid-rewrite') {
-          if (!connection) throw new ProviderError('connection_required', 'Connect a model before rewriting the manuscript.', 409);
           const activeConnection = connection;
-          json(res, 200, await rewriteFluid(activeConnection, await readJson(req), options));
+          const input = await readJson(req);
+          if (!activeConnection) {
+            const error = new ProviderError('connection_required', 'Connect a model before rewriting the manuscript.', 409);
+            if (Number.isInteger(input?.targetWords) && input.targetWords > 0 && input.targetWords <= 2000)
+              error.details = { targetWords: input.targetWords, closestWords: null, reason: error.code };
+            throw error;
+          }
+          json(res, 200, await rewriteFluid(activeConnection, input, options));
           return;
         }
         if (req.method === 'POST' && pathname === '/api/section-title') {
@@ -142,7 +148,11 @@ function createServer({ rootDir = __dirname, providerTimeoutMs = 300000 } = {}) 
         throw new ProviderError('not_found', 'This API route does not exist.', 404);
       } catch (error) {
         const known = error instanceof ProviderError;
-        json(res, known ? error.status : 500, { error: { code: known ? error.code : 'internal_error', message: known ? error.message : 'The request could not be completed. No draft was changed.' } });
+        json(res, known ? error.status : 500, { error: {
+          code: known ? error.code : 'internal_error',
+          message: known ? error.message : 'The request could not be completed. No draft was changed.',
+          ...(known && pathname === '/api/fluid-rewrite' && error.details && { details: error.details })
+        } });
         req.resume();
         return;
       }

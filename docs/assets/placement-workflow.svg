@@ -1,0 +1,55 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="377" viewBox="0 0 1200 377" role="img" aria-labelledby="title description">
+  <title id="title">Move a sentence, then decide what to cut</title>
+  <desc id="description">The 202-word draft drops to 167 after shelving 35 words of background. Adding a 9-word sentence takes it to 176. Shelving a separate 27-word detail brings it to 149 words against a 150-word limit.</desc>
+  <rect x="1" y="1" width="1198" height="375" rx="23" fill="#f3f6fa" stroke="#d7dfe9" stroke-width="2"/>
+  <g font-family="system-ui, -apple-system, 'Segoe UI', sans-serif" fill="#162741">
+    <text x="34" y="46" font-size="28" font-weight="700">A 150-word funding response</text>
+    <text x="34" y="75" font-size="19" fill="#495c74">The 202-word draft starts 52 words over the limit.</text>
+
+    <g transform="translate(34 99)">
+      <rect width="354" height="245" rx="15" fill="#fff" stroke="#ccd7e4"/>
+      <text x="20" y="34" font-size="21" font-weight="700">Move background to Shelf</text>
+      <text x="20" y="86" font-size="34" font-weight="750" fill="#942b2b">167 / 150</text>
+      <text x="334" y="83" font-size="17" text-anchor="end" fill="#942b2b">17 over</text>
+      <path d="M20 103H334" stroke="#dbe3ec"/>
+      <text x="20" y="132" font-size="17" font-weight="650" fill="#435671">SHELF</text>
+      <rect x="20" y="145" width="314" height="36" rx="6" fill="#eef3f8" stroke="#cad6e4"/>
+      <text x="31" y="168" font-size="17">Background story</text>
+      <text x="322" y="168" text-anchor="end" font-size="17" fill="#435671">35w</text>
+      <rect x="20" y="190" width="314" height="36" rx="6" fill="#e9f2ff" stroke="#adc7ec"/>
+      <text x="31" y="213" font-size="17" fill="#214b85">Three random seeds</text>
+      <text x="322" y="213" text-anchor="end" font-size="17" fill="#214b85">9w</text>
+    </g>
+
+    <path d="M397 221h17m-6-6 6 6-6 6" fill="none" stroke="#557296" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+
+    <g transform="translate(423 99)">
+      <rect width="354" height="245" rx="15" fill="#fff" stroke="#adc7ec"/>
+      <text x="20" y="34" font-size="21" font-weight="700">Preview the insertion</text>
+      <text x="20" y="86" font-size="34" font-weight="750" fill="#942b2b">176 / 150</text>
+      <text x="334" y="83" font-size="17" text-anchor="end" fill="#942b2b">26 over</text>
+      <path d="M20 103H334" stroke="#dbe3ec"/>
+      <text x="20" y="132" font-size="17" font-weight="650" fill="#435671">METHODS</text>
+      <text x="31" y="158" font-size="17">Shared data split</text>
+      <rect x="20" y="170" width="314" height="32" rx="6" fill="#eef5ff" stroke="#4f79b1" stroke-width="1.5" stroke-dasharray="5 4"/>
+      <text x="31" y="191" font-size="17" fill="#214b85">Three random seeds</text>
+      <text x="322" y="191" text-anchor="end" font-size="17" fill="#214b85">+9w</text>
+      <text x="31" y="226" font-size="17">Existing wording is preserved</text>
+    </g>
+
+    <path d="M786 221h17m-6-6 6 6-6 6" fill="none" stroke="#557296" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+
+    <g transform="translate(812 99)">
+      <rect width="354" height="245" rx="15" fill="#fff" stroke="#bed7ca"/>
+      <text x="20" y="34" font-size="21" font-weight="700">Make a separate cut</text>
+      <text x="20" y="86" font-size="34" font-weight="750" fill="#126144">149 / 150</text>
+      <text x="334" y="83" font-size="17" text-anchor="end" fill="#126144">1 left</text>
+      <path d="M20 103H334" stroke="#dbe3ec"/>
+      <text x="20" y="132" font-size="17" font-weight="650" fill="#435671">MOVE TO SHELF</text>
+      <rect x="20" y="145" width="314" height="36" rx="6" fill="#eef3f8" stroke="#cad6e4"/>
+      <text x="31" y="168" font-size="17">Dashboard detail</text>
+      <text x="322" y="168" text-anchor="end" font-size="17" fill="#435671">−27w</text>
+      <text x="20" y="216" font-size="17" fill="#126144">Seed count stays in Methods.</text>
+    </g>
+  </g>
+</svg>
